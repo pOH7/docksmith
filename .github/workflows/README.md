@@ -10,11 +10,11 @@ The system consists of three main components:
 
 **Location**: `.github/actions/sync-setup/`
 
-Reusable setup action that handles common initialization:
-- Python environment setup
-- Python dependencies installation
-- Docker registry login
-- GitHub CLI installation
+Jobs run on the `docksmith-oci` self-hosted Linux x86-64 runner. The host
+provides Python 3.11, GitHub CLI, and rootless Docker. The setup action prepares:
+
+- A Python virtual environment per job
+- Docker registry login using a per-job configuration directory
 
 ### 2. Workflow Templates
 

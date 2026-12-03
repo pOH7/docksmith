@@ -13,7 +13,7 @@ class SyncSetupTests(unittest.TestCase):
         content = SYNC_SETUP.read_text()
 
         self.assertNotIn("docker/setup-buildx-action", content)
-        self.assertIn("docker/login-action", content)
+        self.assertIn("--password-stdin", content)
 
 
 if __name__ == "__main__":
