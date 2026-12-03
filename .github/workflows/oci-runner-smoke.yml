@@ -1,0 +1,43 @@
+name: Docksmith OCI runner smoke test
+
+on:
+  push:
+    branches: [codex/oci-docksmith-smoke]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: docksmith-oci
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run the Docksmith test suite
+        run: |
+          set -euo pipefail
+          python3.11 -m venv "$RUNNER_TEMP/docksmith-venv"
+          "$RUNNER_TEMP/docksmith-venv/bin/python" -m pip install -r .github/scripts/requirements.txt
+          "$RUNNER_TEMP/docksmith-venv/bin/python" -m unittest discover -s tests -v
+      - name: Verify the rootless Docker build and run paths
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = X64
+          docker info --format '{{json .SecurityOptions}}' | grep -F rootless
+          "$RUNNER_TEMP/docksmith-venv/bin/python" - <<'PYTHON'
+          import io
+          import docker
+          client = docker.from_env(timeout=120)
+          assert client.ping()
+          client.images.build(
+              fileobj=io.BytesIO(b'FROM python:3.14.7-slim-trixie\nRUN python --version\n'),
+              tag='docksmith-oci-smoke:local',
+              rm=True,
+          )
+          PYTHON
+          docker run --rm docksmith-oci-smoke:local python -c 'import platform; assert platform.machine() == "x86_64"'
+      - name: Remove the test image
+        if: always()
+        run: docker image rm docksmith-oci-smoke:local || true
