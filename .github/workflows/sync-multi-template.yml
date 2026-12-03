@@ -10,7 +10,7 @@ on:
 
 jobs:
   sync:
-    runs-on: ubuntu-latest
+    runs-on: docksmith-oci
     permissions:
       contents: write
       pull-requests: write

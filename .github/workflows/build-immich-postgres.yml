@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: docksmith-oci
     steps:
       - uses: actions/checkout@v6
       - name: Common setup
