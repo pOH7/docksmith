@@ -27,8 +27,16 @@ runs:
         printf 'DOCKER_CONFIG=%s\n' "$docker_config" >> "$GITHUB_ENV"
 
     - name: Login to Docker Container Registry
-      uses: docker/login-action@v3
-      with:
-        registry: ${{ inputs.docker-registry }}
-        username: ${{ inputs.docker-username }}
-        password: ${{ inputs.docker-password }}
+      shell: bash
+      env:
+        REGISTRY: ${{ inputs.docker-registry }}
+        REGISTRY_USER: ${{ inputs.docker-username }}
+        REGISTRY_PASSWORD: ${{ inputs.docker-password }}
+      run: |
+        for delay in 0 5 15; do
+          sleep "$delay"
+          if printf '%s\n' "$REGISTRY_PASSWORD" | timeout 45 docker login "$REGISTRY" --username "$REGISTRY_USER" --password-stdin; then
+            exit 0
+          fi
+        done
+        exit 1
