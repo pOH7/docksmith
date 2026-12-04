@@ -5,6 +5,11 @@ on:
     branches: [master]
     paths: [.github/workflows/sync-rustfs.yml]
   workflow_dispatch:
+    inputs:
+      github_hosted:
+        description: Use GitHub-hosted egress if OCI cannot reach the registry
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,10 +20,14 @@ concurrency:
 
 jobs:
   mirror:
-    runs-on: docksmith-oci
+    runs-on: ${{ inputs.github_hosted && 'ubuntu-latest' || 'docksmith-oci' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        if: inputs.github_hosted
+        with:
+          python-version: '3.11'
       - uses: ./.github/actions/sync-setup
         with:
           docker-registry: ${{ secrets.DOCKER_REGISTRY }}
@@ -39,10 +48,16 @@ jobs:
             --output "$regctl"
           printf '%s  %s\n' 5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4 "$regctl" | sha256sum --check
           chmod 0700 "$regctl"
-          "$regctl" registry set "$MIRROR_REGISTRY" --blob-chunk 4194304 --blob-max 1048576
+          "$regctl" registry set "$MIRROR_REGISTRY" --skip-check --blob-chunk 4194304 --blob-max 1048576
           version="${SOURCE#*:}"
           target="$MIRROR_REGISTRY/$MIRROR_NAMESPACE/rustfs:${version%@*}"
-          "$regctl" image copy "$SOURCE" "$target"
+          for attempt in 1 2 3; do
+            if timeout 360 "$regctl" image copy "$SOURCE" "$target"; then
+              break
+            fi
+            test "$attempt" -lt 3
+            sleep "$((attempt * 5))"
+          done
           digest=$("$regctl" image digest "$target")
           test "$digest" = "${SOURCE##*@}"
           printf 'RustFS mirror digest %s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
