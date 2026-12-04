@@ -10,12 +10,16 @@ on:
         description: Use GitHub-hosted egress if OCI cannot reach the registry
         type: boolean
         default: false
+      export_oci:
+        description: Export a short-lived OCI archive for recovery
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: mirror-rustfs
+  group: mirror-rustfs-${{ inputs.export_oci && 'archive' || 'registry' }}
   cancel-in-progress: false
 
 jobs:
@@ -25,10 +29,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
-        if: inputs.github_hosted
+        if: inputs.github_hosted && !inputs.export_oci
         with:
           python-version: '3.11'
       - uses: ./.github/actions/sync-setup
+        if: "!inputs.export_oci"
         with:
           docker-registry: ${{ secrets.DOCKER_REGISTRY }}
           docker-username: ${{ secrets.DOCKER_REGISTRY_USER }}
@@ -39,6 +44,7 @@ jobs:
           MIRROR_REGISTRY: ${{ secrets.DOCKER_REGISTRY }}
           MIRROR_NAMESPACE: ${{ secrets.DOCKER_REGISTRY_NAMESPACE }}
           SOURCE: rustfs/rustfs:1.0.7@sha256:d56a18b722567850f35bb11f9767d145809e5a98548d4fd3b20fd77318db8774
+          EXPORT_OCI: ${{ inputs.export_oci || false }}
         run: |
           set -euo pipefail
           regctl="$RUNNER_TEMP/regctl"
@@ -48,6 +54,10 @@ jobs:
             --output "$regctl"
           printf '%s  %s\n' 5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4 "$regctl" | sha256sum --check
           chmod 0700 "$regctl"
+          if [ "$EXPORT_OCI" = "true" ]; then
+            "$regctl" image export "$SOURCE" "$RUNNER_TEMP/rustfs-linux-amd64.tar"
+            exit
+          fi
           "$regctl" registry set "$MIRROR_REGISTRY" --skip-check --blob-chunk 4194304 --blob-max 1048576
           version="${SOURCE#*:}"
           target="$MIRROR_REGISTRY/$MIRROR_NAMESPACE/rustfs:${version%@*}"
@@ -61,3 +71,11 @@ jobs:
           digest=$("$regctl" image digest "$target")
           test "$digest" = "${SOURCE##*@}"
           printf 'RustFS mirror digest %s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: inputs.export_oci
+        with:
+          name: rustfs-linux-amd64
+          path: ${{ runner.temp }}/rustfs-linux-amd64.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
