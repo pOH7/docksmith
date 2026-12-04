@@ -1,0 +1,48 @@
+name: Mirror RustFS
+
+on:
+  push:
+    branches: [master]
+    paths: [.github/workflows/sync-rustfs.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-rustfs
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: docksmith-oci
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/sync-setup
+        with:
+          docker-registry: ${{ secrets.DOCKER_REGISTRY }}
+          docker-username: ${{ secrets.DOCKER_REGISTRY_USER }}
+          docker-password: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
+      - name: Copy the pinned amd64 image in chunks
+        shell: bash
+        env:
+          MIRROR_REGISTRY: ${{ secrets.DOCKER_REGISTRY }}
+          MIRROR_NAMESPACE: ${{ secrets.DOCKER_REGISTRY_NAMESPACE }}
+          SOURCE: rustfs/rustfs:1.0.7@sha256:d56a18b722567850f35bb11f9767d145809e5a98548d4fd3b20fd77318db8774
+        run: |
+          set -euo pipefail
+          regctl="$RUNNER_TEMP/regctl"
+          export REGCTL_CONFIG="$RUNNER_TEMP/rustfs-regctl.json"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            https://github.com/regclient/regclient/releases/download/v0.12.0/regctl-linux-amd64 \
+            --output "$regctl"
+          printf '%s  %s\n' 5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4 "$regctl" | sha256sum --check
+          chmod 0700 "$regctl"
+          "$regctl" registry set "$MIRROR_REGISTRY" --blob-chunk 4194304 --blob-max 1048576
+          version="${SOURCE#*:}"
+          target="$MIRROR_REGISTRY/$MIRROR_NAMESPACE/rustfs:${version%@*}"
+          "$regctl" image copy "$SOURCE" "$target"
+          digest=$("$regctl" image digest "$target")
+          test "$digest" = "${SOURCE##*@}"
+          printf 'RustFS mirror digest %s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
