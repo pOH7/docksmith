@@ -1,8 +1,6 @@
 name: Sync Homebrew casks to RustFS
 
 on:
-  schedule:
-    - cron: '41 */6 * * *'
   workflow_dispatch:
 
 permissions:

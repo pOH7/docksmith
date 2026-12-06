@@ -50,14 +50,14 @@ See individual workflow files for more examples.
 
 ## Homebrew cask archives
 
-`sync-homebrew-casks.yml` mirrors the macOS assets for the casks in
-`.github/homebrew-casks.json` every six hours, with a manual dispatch for
-immediate sync. An entry maps a Homebrew cask to its upstream GitHub release
+`sync-homebrew-casks.yml` offers a manual sync for the macOS assets for the casks
+in `.github/homebrew-casks.json`. An entry maps a Homebrew cask to its upstream GitHub release
 repository. The runner takes the current URLs and SHA-256 values from Homebrew
-and uploads verified archives to the private RustFS `homebrew-cask-cache`
-bucket. The job refreshes current archives before the bucket's seven-day expiry.
+and verifies the archives before trying to upload them to the private RustFS
+`homebrew-cask-cache` bucket. The job replaces objects that are six days old.
 If OCI egress fails during upload, a GitHub-hosted job rechecks the staged
-archives and uploads the remaining files. The staging artifact expires in one day.
+archives and attempts the upload. The staging artifact expires after one day.
+Both international upload paths timed out during the first Codex sync.
 
 Set the Actions variable `RUSTFS_HOMEBREW_ENDPOINT` to the HTTPS S3 endpoint.
 Set `RUSTFS_HOMEBREW_ACCESS_KEY` and `RUSTFS_HOMEBREW_SECRET_KEY` to the
