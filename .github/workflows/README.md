@@ -50,14 +50,13 @@ See individual workflow files for more examples.
 
 ## Homebrew cask archives
 
-`sync-homebrew-casks.yml` offers a manual sync for the macOS assets for the casks
-in `.github/homebrew-casks.json`. An entry maps a Homebrew cask to its upstream GitHub release
-repository. The runner takes the current URLs and SHA-256 values from Homebrew
-and verifies the archives before trying to upload them to the private RustFS
-`homebrew-cask-cache` bucket. The job replaces objects that are six days old.
-If OCI egress fails during upload, a GitHub-hosted job rechecks the staged
-archives and attempts the upload. The staging artifact expires after one day.
-Both international upload paths timed out during the first Codex sync.
+`sync-homebrew-casks.yml` mirrors the macOS assets for the casks in
+`.github/homebrew-casks.json`. Each cask maps to its upstream GitHub release
+repository. The Tokyo OCI runner verifies the archives against Homebrew's
+SHA-256 values and uploads them to the private RustFS `homebrew-cask-cache`
+bucket as 256 KiB objects. A rerun reuses verified part keys already present in
+RustFS and publishes the manifest after every part is present. A sync refreshes
+parts that reach six days of age.
 
 Set the Actions variable `RUSTFS_HOMEBREW_ENDPOINT` to the HTTPS S3 endpoint.
 Set `RUSTFS_HOMEBREW_ACCESS_KEY` and `RUSTFS_HOMEBREW_SECRET_KEY` to the
@@ -70,9 +69,10 @@ archive before upgrading.
 HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade --cask codex
 ```
 
-The first command verifies the archive against the Mac's Homebrew cask metadata
-before writing to Homebrew's download cache. A missing object means the current
-cask version has yet to be mirrored.
+The first command downloads a whole archive when one is available or uses
+Python 3 to verify and assemble the parts. It checks the result against the
+Mac's Homebrew cask metadata before writing to Homebrew's download cache. A
+missing archive and manifest means the current cask version has yet to be mirrored.
 
 ## Security maintenance images
 

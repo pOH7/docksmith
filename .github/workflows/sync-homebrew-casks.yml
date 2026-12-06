@@ -2,6 +2,11 @@ name: Sync Homebrew casks to RustFS
 
 on:
   workflow_dispatch:
+    inputs:
+      rebuild_parts:
+        description: Build resumable parts for packages already cached as whole archives
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,9 +18,7 @@ concurrency:
 jobs:
   sync:
     runs-on: docksmith-oci
-    timeout-minutes: 20
-    outputs:
-      needs_relay: ${{ steps.mirror.outputs.needs_relay }}
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v6
         with:
@@ -25,55 +28,21 @@ jobs:
           MIRROR_TMP="$RUNNER_TEMP/homebrew-mirror-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           printf 'MIRROR_TMP=%s\n' "$MIRROR_TMP" >> "$GITHUB_ENV"
           python3.11 -m venv "$MIRROR_TMP/venv"
-          "$MIRROR_TMP/venv/bin/python" -m pip install --disable-pip-version-check -r .github/scripts/requirements.txt
-      - name: Verify archives and try uploading from OCI
-        id: mirror
+          "$MIRROR_TMP/venv/bin/python" -m pip install --disable-pip-version-check \
+            -r .github/scripts/requirements.txt 'httpx[http2]>=0.28.1'
+      - name: Verify archives and resume small uploads to RustFS
         env:
           RUSTFS_ENDPOINT: ${{ vars.RUSTFS_HOMEBREW_ENDPOINT }}
           RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_HOMEBREW_ACCESS_KEY }}
           RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_HOMEBREW_SECRET_KEY }}
+          REBUILD_PARTS: ${{ inputs.rebuild_parts || false }}
         run: |
-          "$MIRROR_TMP/venv/bin/python" .github/scripts/sync_homebrew_casks.py stage "$MIRROR_TMP/staged"
-          if ! "$MIRROR_TMP/venv/bin/python" .github/scripts/sync_homebrew_casks.py publish "$MIRROR_TMP/staged"; then
-            printf 'needs_relay=true\n' >> "$GITHUB_OUTPUT"
+          export TMPDIR="$MIRROR_TMP"
+          args=()
+          if [ "$REBUILD_PARTS" = 'true' ]; then
+            args+=(--rebuild-parts)
           fi
-      - name: Stage remaining verified archives for upload
-        if: steps.mirror.outputs.needs_relay == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: pending-homebrew-casks
-          path: ${{ env.MIRROR_TMP }}/staged
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
+          "$MIRROR_TMP/venv/bin/python" .github/scripts/sync_homebrew_casks.py "${args[@]}"
       - name: Clean up temporary files
         if: always()
         run: rm -rf -- "${MIRROR_TMP:-$RUNNER_TEMP/homebrew-mirror-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT}"
-
-  relay:
-    needs: sync
-    if: needs.sync.outputs.needs_relay == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.11'
-      - name: Install Python dependencies
-        run: python -m pip install --disable-pip-version-check -r .github/scripts/requirements.txt
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: pending-homebrew-casks
-          path: ${{ runner.temp }}/homebrew-mirror-staged
-      - name: Verify and upload using GitHub-hosted egress
-        env:
-          RUSTFS_ENDPOINT: ${{ vars.RUSTFS_HOMEBREW_ENDPOINT }}
-          RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_HOMEBREW_ACCESS_KEY }}
-          RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_HOMEBREW_SECRET_KEY }}
-        run: |
-          staging="$RUNNER_TEMP/homebrew-mirror-staged"
-          test -n "$(find "$staging/casks" -type f -print -quit)"
-          python .github/scripts/sync_homebrew_casks.py publish "$staging"
