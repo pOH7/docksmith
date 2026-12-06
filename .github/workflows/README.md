@@ -54,7 +54,7 @@ See individual workflow files for more examples.
 `.github/homebrew-casks.json`. Each cask maps to its upstream GitHub release
 repository. The Tokyo OCI runner verifies the archives against Homebrew's
 SHA-256 values and uploads them to the private RustFS `homebrew-cask-cache`
-bucket as 256 KiB objects. A rerun reuses verified part keys already present in
+bucket as 60 KiB objects. A rerun reuses verified part keys already present in
 RustFS and publishes the manifest after every part is present. Each run allows
 up to 20 minutes to start transfers and reports any parts that still need to be
 uploaded. A sync refreshes parts that reach six days of age.

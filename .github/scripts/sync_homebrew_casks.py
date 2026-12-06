@@ -24,7 +24,9 @@ from urllib3.util.retry import Retry
 BUCKET = "homebrew-cask-cache"
 CATALOG = Path(__file__).resolve().parents[1] / "homebrew-casks.json"
 REFRESH_AFTER = timedelta(days=6)
-PART_SIZE = 256 * 1024
+# Keep a single PUT below the initial HTTP/2 stream window. Larger PUTs
+# intermittently stalled at 65,535 bytes on the public RustFS ingress.
+PART_SIZE = 60 * 1024
 UPLOAD_WORKERS = 4
 UPLOAD_BUDGET = 20 * 60
 
