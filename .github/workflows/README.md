@@ -56,6 +56,8 @@ immediate sync. An entry maps a Homebrew cask to its upstream GitHub release
 repository. The runner takes the current URLs and SHA-256 values from Homebrew
 and uploads verified archives to the private RustFS `homebrew-cask-cache`
 bucket. The job refreshes current archives before the bucket's seven-day expiry.
+If OCI egress fails during upload, a GitHub-hosted job rechecks the staged
+archives and uploads the remaining files. The staging artifact expires in one day.
 
 Set the Actions variable `RUSTFS_HOMEBREW_ENDPOINT` to the HTTPS S3 endpoint.
 Set `RUSTFS_HOMEBREW_ACCESS_KEY` and `RUSTFS_HOMEBREW_SECRET_KEY` to the

@@ -1,21 +1,20 @@
 """Mirror the macOS packages described by Homebrew's official cask metadata."""
 
+import argparse
 import hashlib
 import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import requests
+import urllib3
+from minio import Minio
 from minio.error import S3Error
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-
-from minio_operations import MinioOperations
-
 
 BUCKET = "homebrew-cask-cache"
 CATALOG = Path(__file__).resolve().parents[1] / "homebrew-casks.json"
@@ -44,40 +43,25 @@ def macos_assets(cask, repository, metadata):
     return assets
 
 
-def mirror_asset(session, storage, key, url, expected_sha256):
+def needs_refresh(storage, key):
     try:
         existing = storage.stat_object(BUCKET, key)
     except S3Error as error:
         if error.code != "NoSuchKey":
             raise
-    else:
-        if datetime.now(timezone.utc) - existing.last_modified < REFRESH_AFTER:
-            print(f"Already cached: {key}", flush=True)
-            return
-
-    with TemporaryDirectory() as tmp:
-        archive = Path(tmp) / "archive"
-        with session.get(url, stream=True, timeout=(15, 120)) as response:
-            response.raise_for_status()
-            with archive.open("wb") as output:
-                for chunk in response.iter_content(chunk_size=1024 * 1024):
-                    output.write(chunk)
-        with archive.open("rb") as source:
-            actual_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
-        if actual_sha256 != expected_sha256:
-            raise ValueError(f"SHA-256 mismatch for {url}: got {actual_sha256}")
-
-        storage.fput_object(BUCKET, key, str(archive))
-        print(f"Cached: {key}", flush=True)
+        return True
+    return datetime.now(timezone.utc) - existing.last_modified >= REFRESH_AFTER
 
 
-def main():
-    endpoint = os.environ["RUSTFS_ENDPOINT"]
-    if urlsplit(endpoint).scheme != "https":
-        raise ValueError("RUSTFS_ENDPOINT must be an HTTPS endpoint")
-    storage = MinioOperations(
-        endpoint, os.environ["RUSTFS_ACCESS_KEY"], os.environ["RUSTFS_SECRET_KEY"]
-    ).client
+def verify_archive(archive, expected_sha256):
+    with archive.open("rb") as source:
+        actual_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
+    if actual_sha256 != expected_sha256:
+        raise ValueError(f"SHA-256 mismatch for {archive.name}: got {actual_sha256}")
+
+
+def stage_archives(storage, staging):
+    staging.mkdir(parents=True, exist_ok=True)
     with requests.Session() as session:
         session.mount(
             "https://",
@@ -93,7 +77,53 @@ def main():
                 metadata = response.json()
             print(f"Checking {cask} {metadata['version']}", flush=True)
             for key, (url, sha256) in macos_assets(cask, repository, metadata).items():
-                mirror_asset(session, storage, key, url, sha256)
+                if not needs_refresh(storage, key):
+                    print(f"Already cached: {key}", flush=True)
+                    continue
+                archive = staging / key
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                print(f"Downloading {archive.name}", flush=True)
+                with session.get(url, stream=True, timeout=(15, 120)) as response:
+                    response.raise_for_status()
+                    with archive.open("wb") as output:
+                        for chunk in response.iter_content(chunk_size=1024 * 1024):
+                            output.write(chunk)
+                verify_archive(archive, sha256)
+
+
+def publish_archives(storage, staging):
+    for archive in sorted(staging.glob("casks/*/*/*")):
+        key = archive.relative_to(staging).as_posix()
+        verify_archive(archive, archive.parent.name)
+        # The runner may have lost the response after RustFS committed the upload.
+        if needs_refresh(storage, key):
+            print(f"Uploading {archive.name}", flush=True)
+            storage.fput_object(BUCKET, key, str(archive), num_parallel_uploads=1)
+            print(f"Cached: {key}", flush=True)
+        archive.unlink()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("stage", "publish"))
+    parser.add_argument("staging", type=Path)
+    args = parser.parse_args()
+    endpoint = urlsplit(os.environ["RUSTFS_ENDPOINT"])
+    if endpoint.scheme != "https" or not endpoint.hostname:
+        raise ValueError("RUSTFS_ENDPOINT must be an HTTPS endpoint")
+    storage = Minio(
+        endpoint.netloc,
+        access_key=os.environ["RUSTFS_ACCESS_KEY"],
+        secret_key=os.environ["RUSTFS_SECRET_KEY"],
+        http_client=urllib3.PoolManager(
+            timeout=urllib3.Timeout(connect=10, read=40),
+            retries=Retry(total=1, status_forcelist=(502, 503, 504)),
+        ),
+    )
+    if args.phase == "stage":
+        stage_archives(storage, args.staging)
+    else:
+        publish_archives(storage, args.staging)
 
 
 if __name__ == "__main__":
