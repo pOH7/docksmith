@@ -59,10 +59,11 @@ uploads to the private RustFS `homebrew-cask-cache` bucket in 60 KiB parts.
 Logitech G HUB uses a digest computed from its HTTPS download because its cask
 declares `no_check`. Its RustFS index binds the digest to the cask's URL and version.
 
-Each run rotates the starting package and allows up to 20 minutes to start
-transfers. A rerun reuses verified part keys already present in RustFS and
-publishes the manifest after every part is present. A sync refreshes parts
-that reach six days of age.
+Each catalog run rotates the starting package and gives each archive a
+five-minute window to start uploads within the run's 20-minute window. A
+rerun reuses verified part keys already present in RustFS and publishes the
+manifest after every part is present. A sync refreshes parts that reach six
+days of age.
 
 Set the Actions variable `RUSTFS_HOMEBREW_ENDPOINT` to the HTTPS S3 endpoint.
 Set `RUSTFS_HOMEBREW_ACCESS_KEY` and `RUSTFS_HOMEBREW_SECRET_KEY` to the

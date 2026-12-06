@@ -30,6 +30,7 @@ REFRESH_AFTER = timedelta(days=6)
 PART_SIZE = 60 * 1024
 UPLOAD_WORKERS = 4
 UPLOAD_BUDGET = 20 * 60
+CATALOG_ARCHIVE_BUDGET = 5 * 60
 
 
 class UploadPending(Exception):
@@ -185,7 +186,7 @@ def configured_archives(session, group, package, config):
         return [formula_archive(package, config, response.text)]
 
 
-def sync_archive(storage, session, archive, rebuild_parts, deadline):
+def sync_archive(storage, session, archive, rebuild_parts, deadline, upload_budget):
     checksum = archive.checksum
     if checksum is None:
         index = read_json_object(storage, archive.index_key)
@@ -204,7 +205,8 @@ def sync_archive(storage, session, archive, rebuild_parts, deadline):
         if archive.checksum is None and cache_is_fresh(storage, key, rebuild_parts):
             available = True
         else:
-            available = upload_parts(storage, key, local, checksum, deadline)
+            upload_deadline = min(deadline, time.monotonic() + upload_budget)
+            available = upload_parts(storage, key, local, checksum, upload_deadline)
     if available and archive.checksum is None:
         index = {"version": archive.version, "url": archive.url, "sha256": checksum}
         try:
@@ -215,6 +217,7 @@ def sync_archive(storage, session, archive, rebuild_parts, deadline):
 
 def sync(storage, rebuild_parts, selected_package):
     deadline = time.monotonic() + UPLOAD_BUDGET
+    upload_budget = UPLOAD_BUDGET if selected_package else CATALOG_ARCHIVE_BUDGET
     catalog = json.loads(CATALOG.read_text())
     packages = [
         (group, name, config)
@@ -241,7 +244,7 @@ def sync(storage, rebuild_parts, selected_package):
             try:
                 for archive in configured_archives(session, group, name, config):
                     if time.monotonic() < deadline:
-                        sync_archive(storage, session, archive, rebuild_parts, deadline)
+                        sync_archive(storage, session, archive, rebuild_parts, deadline, upload_budget)
             except requests.RequestException as error:
                 reason = type(error).__name__
                 if error.response is not None:
