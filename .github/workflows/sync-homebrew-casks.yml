@@ -18,7 +18,7 @@ concurrency:
 jobs:
   sync:
     runs-on: docksmith-oci
-    timeout-minutes: 50
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -28,8 +28,7 @@ jobs:
           MIRROR_TMP="$RUNNER_TEMP/homebrew-mirror-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           printf 'MIRROR_TMP=%s\n' "$MIRROR_TMP" >> "$GITHUB_ENV"
           python3.11 -m venv "$MIRROR_TMP/venv"
-          "$MIRROR_TMP/venv/bin/python" -m pip install --disable-pip-version-check \
-            -r .github/scripts/requirements.txt 'httpx[http2]>=0.28.1'
+          "$MIRROR_TMP/venv/bin/python" -m pip install --disable-pip-version-check -r .github/scripts/requirements.txt
       - name: Verify archives and resume small uploads to RustFS
         env:
           RUSTFS_ENDPOINT: ${{ vars.RUSTFS_HOMEBREW_ENDPOINT }}

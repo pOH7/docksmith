@@ -5,16 +5,16 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import time
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from itertools import islice
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import urlsplit
 
-import httpx
 import requests
 import urllib3
 from minio import Minio
@@ -26,7 +26,7 @@ BUCKET = "homebrew-cask-cache"
 CATALOG = Path(__file__).resolve().parents[1] / "homebrew-casks.json"
 REFRESH_AFTER = timedelta(days=6)
 PART_SIZE = 256 * 1024
-UPLOAD_WORKERS = 8
+UPLOAD_WORKERS = 4
 
 
 def macos_assets(cask, repository, metadata):
@@ -89,28 +89,37 @@ def download_archive(session, url, archive, expected_sha256):
         raise ValueError(f"SHA-256 mismatch for {archive.name}: got {actual_sha256}")
 
 
-def put_object(storage, upload_client, key, data):
+def put_object(storage, key, data):
     md5 = hashlib.md5(data, usedforsecurity=False).digest()
-    headers = {"Content-MD5": b64encode(md5).decode("ascii")}
+    checksum = b64encode(md5).decode("ascii")
     url = storage.presigned_put_object(BUCKET, key, expires=timedelta(minutes=15))
-    for attempt in range(5):
-        try:
-            response = upload_client.put(url, content=data, headers=headers)
-        except httpx.TransportError as error:
-            result = type(error).__name__
-        else:
-            if response.is_success:
+    with NamedTemporaryFile() as part:
+        part.write(data)
+        part.flush()
+        command = [
+            "curl", "--http2", "--silent", "--noproxy", "*",
+            "--connect-timeout", "8", "--max-time", "35",
+            "--upload-file", part.name, "--header", f"Content-MD5: {checksum}",
+            "--write-out", "\n%{http_code}", "--config", "-",
+        ]
+        for attempt in range(5):
+            response = subprocess.run(
+                command, input=f'url = "{url}"\n', text=True, capture_output=True,
+            )
+            body, _, status = response.stdout.rpartition("\n")
+            if response.returncode == 0 and status.startswith("2"):
                 return datetime.now(timezone.utc)
-            result = f"HTTP {response.status_code}"
-            retryable = response.status_code in (408, 429, 500, 502, 503, 504)
-            if not retryable and b"<Code>RequestTimeout</Code>" not in response.content:
+            result = f"HTTP {status} (curl {response.returncode})"
+            network_error = response.returncode in (6, 7, 18, 28, 35, 52, 55, 56, 92)
+            retryable_status = status in ("408", "429", "500", "502", "503", "504")
+            if not (network_error or retryable_status or "<Code>RequestTimeout</Code>" in body):
                 break
-        if attempt < 4:
-            time.sleep(2 ** attempt)
+            if attempt < 4:
+                time.sleep(2 ** attempt)
     raise RuntimeError(f"Could not upload {key}: {result}")
 
 
-def upload_parts(storage, upload_client, key, archive, expected_sha256):
+def upload_parts(storage, key, archive, expected_sha256):
     size = archive.stat().st_size
     part_count = (size + PART_SIZE - 1) // PART_SIZE
     prefix = f"{key}.parts/{PART_SIZE}/"
@@ -127,7 +136,7 @@ def upload_parts(storage, upload_client, key, archive, expected_sha256):
         remote = existing.get(part_key)
         if remote and remote.size == len(data) and remote.last_modified > cutoff:
             return remote.last_modified
-        return put_object(storage, upload_client, part_key, data)
+        return put_object(storage, part_key, data)
 
     print(f"Uploading {archive.name} in {part_count} parts", flush=True)
     earliest = datetime.now(timezone.utc)
@@ -146,11 +155,11 @@ def upload_parts(storage, upload_client, key, archive, expected_sha256):
         "sha256": expected_sha256,
         "refresh_at": (earliest + REFRESH_AFTER).isoformat(),
     }
-    put_object(storage, upload_client, f"{key}.parts.json", json.dumps(manifest).encode())
+    put_object(storage, f"{key}.parts.json", json.dumps(manifest).encode())
     print(f"Cached: {key}", flush=True)
 
 
-def sync(storage, upload_client, rebuild_parts):
+def sync(storage, rebuild_parts):
     with requests.Session() as session:
         session.mount(
             "https://",
@@ -172,7 +181,7 @@ def sync(storage, upload_client, rebuild_parts):
                 with TemporaryDirectory() as directory:
                     archive = Path(directory) / key.rsplit("/", 1)[-1]
                     download_archive(session, url, archive, sha256)
-                    upload_parts(storage, upload_client, key, archive, sha256)
+                    upload_parts(storage, key, archive, sha256)
 
 
 def main():
@@ -192,8 +201,7 @@ def main():
             retries=Retry(total=2, status_forcelist=(502, 503, 504)),
         ),
     )
-    with httpx.Client(http2=True, timeout=httpx.Timeout(25, connect=10), trust_env=False) as upload_client:
-        sync(storage, upload_client, args.rebuild_parts)
+    sync(storage, args.rebuild_parts)
 
 
 if __name__ == "__main__":
