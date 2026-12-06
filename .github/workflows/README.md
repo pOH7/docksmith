@@ -48,6 +48,30 @@ jobs:
 
 See individual workflow files for more examples.
 
+## Homebrew cask archives
+
+`sync-homebrew-casks.yml` mirrors the macOS assets for the casks in
+`.github/homebrew-casks.json` every six hours, with a manual dispatch for
+immediate sync. An entry maps a Homebrew cask to its upstream GitHub release
+repository. The runner takes the current URLs and SHA-256 values from Homebrew
+and uploads verified archives to the private RustFS `homebrew-cask-cache`
+bucket. The job refreshes current archives before the bucket's seven-day expiry.
+
+Set the Actions variable `RUSTFS_HOMEBREW_ENDPOINT` to the HTTPS S3 endpoint.
+Set `RUSTFS_HOMEBREW_ACCESS_KEY` and `RUSTFS_HOMEBREW_SECRET_KEY` to the
+bucket-scoped writer credentials. Configure the Mac's `brew-cache` alias in
+`mc` for path-style S3 with read-only credentials. On the Mac, cache the
+archive before upgrading.
+
+```sh
+./scripts/brew-cask-cache codex
+HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade --cask codex
+```
+
+The first command verifies the archive against the Mac's Homebrew cask metadata
+before writing to Homebrew's download cache. A missing object means the current
+cask version has yet to be mirrored.
+
 ## Security maintenance images
 
 `sync-pinned-images.yml` publishes the immutable source references in

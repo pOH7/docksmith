@@ -1,0 +1,38 @@
+name: Sync Homebrew casks to RustFS
+
+on:
+  schedule:
+    - cron: '41 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-homebrew-casks
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: docksmith-oci
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Python dependencies
+        run: |
+          python3.11 -m venv "$RUNNER_TEMP/homebrew-mirror-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          "$RUNNER_TEMP/homebrew-mirror-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/bin/python" \
+            -m pip install --disable-pip-version-check -r .github/scripts/requirements.txt
+      - name: Mirror verified macOS archives
+        env:
+          RUSTFS_ENDPOINT: ${{ vars.RUSTFS_HOMEBREW_ENDPOINT }}
+          RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_HOMEBREW_ACCESS_KEY }}
+          RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_HOMEBREW_SECRET_KEY }}
+        run: |
+          "$RUNNER_TEMP/homebrew-mirror-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/bin/python" \
+            .github/scripts/sync_homebrew_casks.py
+      - name: Clean up Python environment
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/homebrew-mirror-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
