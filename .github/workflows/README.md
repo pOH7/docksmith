@@ -55,8 +55,9 @@ See individual workflow files for more examples.
 repository. The Tokyo OCI runner verifies the archives against Homebrew's
 SHA-256 values and uploads them to the private RustFS `homebrew-cask-cache`
 bucket as 256 KiB objects. A rerun reuses verified part keys already present in
-RustFS and publishes the manifest after every part is present. A sync refreshes
-parts that reach six days of age.
+RustFS and publishes the manifest after every part is present. Each run allows
+up to 20 minutes to start transfers and reports any parts that still need to be
+uploaded. A sync refreshes parts that reach six days of age.
 
 Set the Actions variable `RUSTFS_HOMEBREW_ENDPOINT` to the HTTPS S3 endpoint.
 Set `RUSTFS_HOMEBREW_ACCESS_KEY` and `RUSTFS_HOMEBREW_SECRET_KEY` to the

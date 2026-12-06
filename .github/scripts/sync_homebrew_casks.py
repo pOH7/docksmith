@@ -10,7 +10,6 @@ import time
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from itertools import islice
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import urlsplit
@@ -27,6 +26,11 @@ CATALOG = Path(__file__).resolve().parents[1] / "homebrew-casks.json"
 REFRESH_AFTER = timedelta(days=6)
 PART_SIZE = 256 * 1024
 UPLOAD_WORKERS = 4
+UPLOAD_BUDGET = 20 * 60
+
+
+class UploadPending(Exception):
+    """A transient error left an object ready to retry."""
 
 
 def macos_assets(cask, repository, metadata):
@@ -102,7 +106,7 @@ def put_object(storage, key, data):
             "--upload-file", part.name, "--header", f"Content-MD5: {checksum}",
             "--write-out", "\n%{http_code}", "--config", "-",
         ]
-        for attempt in range(5):
+        for attempt in range(3):
             response = subprocess.run(
                 command, input=f'url = "{url}"\n', text=True, capture_output=True,
             )
@@ -113,13 +117,13 @@ def put_object(storage, key, data):
             network_error = response.returncode in (6, 7, 18, 28, 35, 52, 55, 56, 92)
             retryable_status = status in ("408", "429", "500", "502", "503", "504")
             if not (network_error or retryable_status or "<Code>RequestTimeout</Code>" in body):
-                break
-            if attempt < 4:
+                raise RuntimeError(f"Could not upload {key}: {result}")
+            if attempt < 2:
                 time.sleep(2 ** attempt)
-    raise RuntimeError(f"Could not upload {key}: {result}")
+    raise UploadPending(f"Could not upload {key}: {result}")
 
 
-def upload_parts(storage, key, archive, expected_sha256):
+def upload_parts(storage, key, archive, expected_sha256, deadline):
     size = archive.stat().st_size
     part_count = (size + PART_SIZE - 1) // PART_SIZE
     prefix = f"{key}.parts/{PART_SIZE}/"
@@ -129,25 +133,40 @@ def upload_parts(storage, key, archive, expected_sha256):
     }
     cutoff = datetime.now(timezone.utc) - REFRESH_AFTER
 
-    def transfer(part):
-        index, data = part
+    def transfer(index):
+        offset = index * PART_SIZE
+        with archive.open("rb") as source:
+            source.seek(offset)
+            data = source.read(PART_SIZE)
         sha256 = hashlib.sha256(data).hexdigest()
         part_key = f"{prefix}{index:08d}-{sha256}"
         remote = existing.get(part_key)
         if remote and remote.size == len(data) and remote.last_modified > cutoff:
             return remote.last_modified
-        return put_object(storage, part_key, data)
+        if time.monotonic() >= deadline:
+            return None
+        try:
+            return put_object(storage, part_key, data)
+        except UploadPending as error:
+            print(error, flush=True)
+            return None
 
     print(f"Uploading {archive.name} in {part_count} parts", flush=True)
     earliest = datetime.now(timezone.utc)
-    transferred = 0
-    with archive.open("rb") as source, ThreadPoolExecutor(UPLOAD_WORKERS) as workers:
-        parts = enumerate(iter(lambda: source.read(PART_SIZE), b""))
-        while batch := list(islice(parts, UPLOAD_WORKERS)):
-            earliest = min(earliest, *workers.map(transfer, batch))
-            transferred += len(batch)
-            if transferred % 64 == 0 or transferred == part_count:
-                print(f"{archive.name}: {transferred}/{part_count} parts present", flush=True)
+    present = 0
+    workers = ThreadPoolExecutor(UPLOAD_WORKERS)
+    try:
+        for completed, modified in enumerate(workers.map(transfer, range(part_count)), start=1):
+            if modified is not None:
+                earliest = min(earliest, modified)
+                present += 1
+            if completed % 64 == 0 or completed == part_count:
+                print(f"{archive.name}: {present}/{part_count} parts present", flush=True)
+    finally:
+        workers.shutdown(cancel_futures=True)
+    if present != part_count:
+        print(f"::notice::{archive.name}: {part_count - present} parts pending for the next run", flush=True)
+        return
     manifest = {
         "schema": 1,
         "size": size,
@@ -155,11 +174,16 @@ def upload_parts(storage, key, archive, expected_sha256):
         "sha256": expected_sha256,
         "refresh_at": (earliest + REFRESH_AFTER).isoformat(),
     }
-    put_object(storage, f"{key}.parts.json", json.dumps(manifest).encode())
+    try:
+        put_object(storage, f"{key}.parts.json", json.dumps(manifest).encode())
+    except UploadPending as error:
+        print(f"::notice::{error}. The next run will retry the manifest.", flush=True)
+        return
     print(f"Cached: {key}", flush=True)
 
 
 def sync(storage, rebuild_parts):
+    deadline = time.monotonic() + UPLOAD_BUDGET
     with requests.Session() as session:
         session.mount(
             "https://",
@@ -175,13 +199,16 @@ def sync(storage, rebuild_parts):
                 metadata = response.json()
             print(f"Checking {cask} {metadata['version']}", flush=True)
             for key, (url, sha256) in macos_assets(cask, repository, metadata).items():
+                if time.monotonic() >= deadline:
+                    print("::notice::The next run will check the remaining packages.", flush=True)
+                    return
                 if cache_is_fresh(storage, key, rebuild_parts):
                     print(f"Already cached: {key}", flush=True)
                     continue
                 with TemporaryDirectory() as directory:
                     archive = Path(directory) / key.rsplit("/", 1)[-1]
                     download_archive(session, url, archive, sha256)
-                    upload_parts(storage, key, archive, sha256)
+                    upload_parts(storage, key, archive, sha256, deadline)
 
 
 def main():
