@@ -48,33 +48,40 @@ jobs:
 
 See individual workflow files for more examples.
 
-## Homebrew cask archives
+## Homebrew package archives
 
 `sync-homebrew-casks.yml` checks for updates hourly and can be dispatched
-manually. It mirrors the macOS assets for the casks in `.github/homebrew-casks.json`.
-Each cask maps to its upstream GitHub release
-repository. The Tokyo OCI runner verifies the archives against Homebrew's
-SHA-256 values and uploads them to the private RustFS `homebrew-cask-cache`
-bucket as 60 KiB objects. A rerun reuses verified part keys already present in
-RustFS and publishes the manifest after every part is present. Each run allows
-up to 20 minutes to start transfers and reports any parts that still need to be
-uploaded. A sync refreshes parts that reach six days of age.
+manually for a single package or the catalog. The catalog in
+`.github/homebrew-mirror.json` covers proxy-routed casks and tap formula
+archives on the Apple Silicon Mac. The Mac's core bottles use the Tsinghua
+mirror. The Tokyo OCI runner verifies Homebrew's published SHA-256 values and
+uploads to the private RustFS `homebrew-cask-cache` bucket in 60 KiB parts.
+Logitech G HUB uses a digest computed from its HTTPS download because its cask
+declares `no_check`. Its RustFS index binds the digest to the cask's URL and version.
+
+Each run rotates the starting package and allows up to 20 minutes to start
+transfers. A rerun reuses verified part keys already present in RustFS and
+publishes the manifest after every part is present. A sync refreshes parts
+that reach six days of age.
 
 Set the Actions variable `RUSTFS_HOMEBREW_ENDPOINT` to the HTTPS S3 endpoint.
 Set `RUSTFS_HOMEBREW_ACCESS_KEY` and `RUSTFS_HOMEBREW_SECRET_KEY` to the
 bucket-scoped writer credentials. Configure the Mac's `brew-cache` alias in
-`mc` for path-style S3 with read-only credentials. On the Mac, cache the
-archive before upgrading.
+`mc` for path-style S3 with read-only credentials. The helper caches archives
+for the versions described by the Mac's current Homebrew metadata.
 
 ```sh
-./scripts/brew-cask-cache codex
+./scripts/brew-package-cache --cask codex
+./scripts/brew-package-cache --formula fluxcd/tap/flux
+./scripts/brew-package-cache --outdated
 HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade --cask codex
 ```
 
-The first command downloads a whole archive when one is available or uses
-Python 3 to verify and assemble the parts. It checks the result against the
-Mac's Homebrew cask metadata before writing to Homebrew's download cache. A
-missing archive and manifest means the current cask version has yet to be mirrored.
+The helper downloads a whole archive when available or uses Python 3 to
+verify and assemble the parts. It checks the archive before writing to
+Homebrew's download cache. The Mac still obtains tap definitions through
+Homebrew. A missing archive and manifest means that package version is
+pending in the mirror.
 
 ## Security maintenance images
 

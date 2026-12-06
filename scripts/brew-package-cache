@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export HOMEBREW_NO_AUTO_UPDATE=1
+
+if [[ $# == 1 && $1 == --outdated ]]; then
+  catalog="$(dirname "$0")/../.github/homebrew-mirror.json"
+  updates="$(brew outdated --json=v2 --greedy-auto-updates | jq -r --slurpfile catalog "$catalog" '
+    (.casks[] | .name as $name | select($catalog[0].casks[$name]) | ["--cask", $name]),
+    (.formulae[] | .name as $name | select($catalog[0].formulae[$name]) | ["--formula", $name])
+    | @tsv
+  ')"
+  if [[ -z $updates ]]; then
+    printf 'No outdated packages in the RustFS mirror catalog.\n'
+    exit 0
+  fi
+  result=0
+  while IFS=$'\t' read -r kind package; do
+    "$0" "$kind" "$package" || result=1
+  done <<< "$updates"
+  exit "$result"
+fi
+
+if [[ $# != 2 || ! ${1:-} =~ ^--(cask|formula)$ ||
+      ! ${2:-} =~ ^[a-z0-9][a-z0-9@+._-]*(/[a-z0-9][a-z0-9@+._-]*){0,2}$ ]]; then
+  printf 'Usage: %s --cask <name> | --formula <name> | --outdated\n' "${0##*/}" >&2
+  exit 2
+fi
+
+kind="$1"
+requested="$2"
+metadata="$(brew info --json=v2 "$kind" "$requested" | jq -er --arg kind "$kind" '
+  if $kind == "--cask" then
+    .casks[] | select(.tap == "homebrew/cask") |
+    ["casks", .token, .url, (.sha256 // "missing"), .version]
+  else
+    .formulae[] |
+    ["formulae", .full_name, .urls.stable.url, (.urls.stable.checksum // "missing"), .versions.stable]
+  end | @tsv
+')"
+IFS=$'\t' read -r group package url sha256 version <<< "$metadata"
+url_path="${url%%[?#]*}"
+filename="$(printf '%s' "${url_path##*/}" | LC_ALL=C tr -c 'a-zA-Z0-9._+-' '_')"
+if [[ ! $url =~ ^https:// || ! $filename =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]]; then
+  printf '%s does not have a supported HTTPS archive.\n' "$package" >&2
+  exit 1
+fi
+
+mirror="${HOMEBREW_RUSTFS_REMOTE:-brew-cache/homebrew-cask-cache}"
+prefix="${mirror%/}/$group/$package"
+if [[ $group == casks && $sha256 == no_check ]]; then
+  source_id="$(printf '%s\n%s' "$version" "$url" | shasum -a 256 | cut -d ' ' -f 1)"
+  sha256="$(mc cat "$prefix/catalog/$source_id.json" | jq -er --arg version "$version" --arg url "$url" '
+    select(.version == $version and .url == $url) | .sha256
+  ')"
+fi
+if [[ ! $sha256 =~ ^[a-f0-9]{64}$ ]]; then
+  printf '%s does not have a supported SHA-256 for its package.\n' "$package" >&2
+  exit 1
+fi
+
+destination="$(brew --cache "$kind" "$requested")"
+if [[ -f $destination ]] && printf '%s  %s\n' "$sha256" "$destination" | shasum -a 256 --check --status; then
+  printf 'Already cached %s %s with verified SHA-256.\n' "$package" "$version"
+  exit 0
+fi
+mkdir -p -- "$(dirname "$destination")"
+temporary="$(mktemp -d "${destination}.rustfs.XXXXXX")"
+trap 'rm -rf -- "$temporary"' EXIT
+object="$prefix/$sha256/$filename"
+archive="$temporary/$filename"
+if mc stat --json "$object" 2>/dev/null | jq -es --arg name "$filename" '
+  any(.[]; .status == "success" and .type == "file" and .name == $name and .size > 0)
+' >/dev/null; then
+  mc cp --quiet "$object" "$archive" >/dev/null
+else
+  manifest="$temporary/manifest.json"
+  mc cat "$object.parts.json" > "$manifest"
+  part_size="$(jq -er --arg sha "$sha256" 'select(.schema == 1 and .sha256 == $sha) | .part_size |
+    select(type == "number" and . == floor and . > 0 and . <= 5242880)' "$manifest")"
+  mkdir "$temporary/parts"
+  mc cp --quiet --recursive --max-workers 16 "$object.parts/$part_size/" "$temporary/parts/" >/dev/null
+  python3 - "$manifest" "$temporary/parts" "$archive" "$sha256" <<'PY'
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+manifest_path, parts_path, archive_path = map(Path, sys.argv[1:4])
+manifest = json.loads(manifest_path.read_text())
+if manifest["sha256"] != sys.argv[4]:
+    raise SystemExit("The RustFS manifest does not match the Homebrew cask checksum.")
+size, part_size = manifest["size"], manifest["part_size"]
+parts = sorted(parts_path.iterdir())
+if type(size) is not int or size <= 0 or len(parts) != (size + part_size - 1) // part_size:
+    raise SystemExit("The RustFS archive has an incomplete set of parts.")
+with archive_path.open("wb") as archive:
+    for index, part in enumerate(parts):
+        name = re.fullmatch(rf"{index:08d}-([a-f0-9]{{64}})", part.name)
+        data = part.read_bytes()
+        expected_size = min(part_size, size - index * part_size)
+        if not name or len(data) != expected_size or hashlib.sha256(data).hexdigest() != name[1]:
+            raise SystemExit(f"RustFS part {index} failed verification.")
+        archive.write(data)
+PY
+fi
+if ! printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 --check --status; then
+  printf 'SHA-256 mismatch for the cached %s archive.\n' "$package" >&2
+  exit 1
+fi
+mv -f -- "$archive" "$destination"
+printf 'Cached %s %s from RustFS and verified SHA-256.\n' "$package" "$version"

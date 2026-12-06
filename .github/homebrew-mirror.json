@@ -1,0 +1,54 @@
+{
+  "casks": {
+    "anki": {"prefix": "https://github.com/ankitects/anki/releases/download/"},
+    "appcleaner": {"prefix": "https://www.freemacsoft.net/downloads/"},
+    "audacity": {"prefix": "https://github.com/audacity/audacity/releases/download/"},
+    "azure-cli": {"prefix": "https://github.com/Azure/azure-cli/releases/download/"},
+    "cc-switch": {"prefix": "https://github.com/farion1231/cc-switch/releases/download/"},
+    "clash-verge-rev": {"prefix": "https://github.com/clash-verge-rev/clash-verge-rev/releases/download/"},
+    "claude-code": {"prefix": "https://downloads.claude.ai/claude-code-releases/"},
+    "codex": {
+      "prefix": "https://github.com/openai/codex/releases/download/",
+      "platforms": ["arm64_golden_gate", "golden_gate"]
+    },
+    "crystalfetch": {"prefix": "https://github.com/TuringSoftware/CrystalFetch/releases/download/"},
+    "figma": {"prefix": "https://desktop.figma.com/"},
+    "font-inter": {"prefix": "https://github.com/rsms/inter/releases/download/"},
+    "font-ubuntu-mono-nerd-font": {"prefix": "https://github.com/ryanoasis/nerd-fonts/releases/download/"},
+    "freecad": {"prefix": "https://github.com/FreeCAD/FreeCAD/releases/download/"},
+    "hammerspoon": {"prefix": "https://github.com/Hammerspoon/hammerspoon/releases/download/"},
+    "iina": {"prefix": "https://dl.iina.io/"},
+    "inkscape": {"prefix": "https://media.inkscape.org/dl/resources/file/"},
+    "iterm2": {"prefix": "https://iterm2.com/downloads/"},
+    "karabiner-elements": {"prefix": "https://github.com/pqrs-org/Karabiner-Elements/releases/download/"},
+    "localsend": {"prefix": "https://github.com/localsend/localsend/releases/download/"},
+    "logitech-g-hub": {
+      "prefix": "https://download01.logi.com/web/ftp/pub/techsupport/gaming/",
+      "allow_unpinned": true
+    },
+    "obsidian": {"prefix": "https://github.com/obsidianmd/obsidian-releases/releases/download/"},
+    "pgadmin4": {"prefix": "https://ftp.postgresql.org/pub/pgadmin/pgadmin4/"},
+    "proxyman": {"prefix": "https://download.proxyman.com/"},
+    "shottr": {"prefix": "https://shottr.cc/dl/"},
+    "squirrel-app": {"prefix": "https://github.com/rime/squirrel/releases/download/"},
+    "tuist": {"prefix": "https://github.com/tuist/tuist/releases/download/"},
+    "wireshark-app": {"prefix": "https://www.wireshark.org/download/osx/all-versions/"},
+    "zotero": {"prefix": "https://download.zotero.org/client/release/"}
+  },
+  "formulae": {
+    "cloudflare/cloudflare/cf-terraforming": {
+      "definition": "https://raw.githubusercontent.com/cloudflare/homebrew-cloudflare/HEAD/cf-terraforming.rb",
+      "prefix": "https://github.com/cloudflare/cf-terraforming/archive/refs/tags/"
+    },
+    "fluxcd/tap/flux": {
+      "definition": "https://raw.githubusercontent.com/fluxcd/homebrew-tap/HEAD/Formula/flux.rb",
+      "prefix": "https://github.com/fluxcd/flux2/releases/download/",
+      "archive_suffix": "_darwin_arm64.tar.gz"
+    },
+    "hashicorp/tap/terraform": {
+      "definition": "https://raw.githubusercontent.com/hashicorp/homebrew-tap/HEAD/Formula/terraform.rb",
+      "prefix": "https://releases.hashicorp.com/terraform/",
+      "archive_suffix": "_darwin_arm64.zip"
+    }
+  }
+}

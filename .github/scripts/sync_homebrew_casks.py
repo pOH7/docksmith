@@ -1,4 +1,4 @@
-"""Mirror the macOS packages described by Homebrew's official cask metadata."""
+"""Mirror the Apple Silicon Homebrew archives that use the proxy."""
 
 import argparse
 import hashlib
@@ -21,8 +21,9 @@ from minio.error import S3Error
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from homebrew_catalog import CATALOG, cask_archives, formula_archive
+
 BUCKET = "homebrew-cask-cache"
-CATALOG = Path(__file__).resolve().parents[1] / "homebrew-casks.json"
 REFRESH_AFTER = timedelta(days=6)
 # Keep a single PUT below the initial HTTP/2 stream window. Larger PUTs
 # intermittently stalled at 65,535 bytes on the public RustFS ingress.
@@ -35,26 +36,18 @@ class UploadPending(Exception):
     """A transient error left an object ready to retry."""
 
 
-def macos_assets(cask, repository, metadata):
-    assets = {}
-    variants = [metadata]
-    variants.extend(
-        metadata | variation
-        for platform, variation in metadata["variations"].items()
-        if not platform.endswith("_linux")
-    )
-    for variant in variants:
-        url = variant["url"]
-        sha256 = variant["sha256"]
-        filename = urlsplit(url).path.rsplit("/", 1)[-1]
-        if not url.startswith(f"https://github.com/{repository}/releases/download/"):
-            raise ValueError(f"{cask} does not use the configured GitHub release source")
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*", filename):
-            raise ValueError(f"{cask} has an unsupported archive filename")
-        if not re.fullmatch(r"[a-f0-9]{64}", sha256):
-            raise ValueError(f"{cask} does not provide a SHA-256 checksum")
-        assets[f"casks/{cask}/{sha256}/{filename}"] = (url, sha256)
-    return assets
+def read_json_object(storage, key):
+    try:
+        response = storage.get_object(BUCKET, key)
+    except S3Error as error:
+        if error.code == "NoSuchKey":
+            return None
+        raise
+    try:
+        return json.loads(response.read(4096))
+    finally:
+        response.close()
+        response.release_conn()
 
 
 def cache_is_fresh(storage, key, rebuild_parts):
@@ -68,31 +61,26 @@ def cache_is_fresh(storage, key, rebuild_parts):
             if error.code != "NoSuchKey":
                 raise
 
-    try:
-        response = storage.get_object(BUCKET, f"{key}.parts.json")
-    except S3Error as error:
-        if error.code != "NoSuchKey":
-            raise
-        return False
-    try:
-        manifest = json.loads(response.read(4096))
-    finally:
-        response.close()
-        response.release_conn()
-    return datetime.fromisoformat(manifest["refresh_at"]) > now
+    manifest = read_json_object(storage, f"{key}.parts.json")
+    return manifest is not None and datetime.fromisoformat(manifest["refresh_at"]) > now
 
 
 def download_archive(session, url, archive, expected_sha256):
     print(f"Downloading {archive.name}", flush=True)
     with session.get(url, stream=True, timeout=(15, 120)) as response:
         response.raise_for_status()
+        if any(urlsplit(item.url).scheme != "https" for item in (*response.history, response)):
+            raise ValueError(f"{archive.name} uses an insecure download redirect")
         with archive.open("wb") as output:
             for chunk in response.iter_content(chunk_size=1024 * 1024):
                 output.write(chunk)
+    if archive.stat().st_size == 0:
+        raise ValueError(f"{archive.name} is empty")
     with archive.open("rb") as source:
         actual_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
-    if actual_sha256 != expected_sha256:
+    if expected_sha256 and actual_sha256 != expected_sha256:
         raise ValueError(f"SHA-256 mismatch for {archive.name}: got {actual_sha256}")
+    return actual_sha256
 
 
 def put_object(storage, key, data):
@@ -168,7 +156,7 @@ def upload_parts(storage, key, archive, expected_sha256, deadline):
         workers.shutdown(cancel_futures=True)
     if present != part_count:
         print(f"::notice::{archive.name}: {part_count - present} parts pending for the next run", flush=True)
-        return
+        return False
     manifest = {
         "schema": 1,
         "size": size,
@@ -180,12 +168,64 @@ def upload_parts(storage, key, archive, expected_sha256, deadline):
         put_object(storage, f"{key}.parts.json", json.dumps(manifest).encode())
     except UploadPending as error:
         print(f"::notice::{error}. The next run will retry the manifest.", flush=True)
-        return
+        return False
     print(f"Cached: {key}", flush=True)
+    return True
 
 
-def sync(storage, rebuild_parts):
+def configured_archives(session, group, package, config):
+    if group == "casks":
+        url = f"https://formulae.brew.sh/api/cask/{package}.json"
+    else:
+        url = config["definition"]
+    with session.get(url, timeout=(15, 60)) as response:
+        response.raise_for_status()
+        if group == "casks":
+            return cask_archives(package, config, response.json())
+        return [formula_archive(package, config, response.text)]
+
+
+def sync_archive(storage, session, archive, rebuild_parts, deadline):
+    checksum = archive.checksum
+    if checksum is None:
+        index = read_json_object(storage, archive.index_key)
+        if index:
+            checksum = index["sha256"]
+            if not re.fullmatch(r"[a-f0-9]{64}", checksum):
+                raise ValueError(f"{archive.package} has an invalid RustFS checksum index")
+    if checksum and cache_is_fresh(storage, archive.key(checksum), rebuild_parts):
+        print(f"Already cached: {archive.key(checksum)}", flush=True)
+        return
+
+    with TemporaryDirectory() as directory:
+        local = Path(directory) / archive.filename
+        checksum = download_archive(session, archive.url, local, archive.checksum)
+        key = archive.key(checksum)
+        if archive.checksum is None and cache_is_fresh(storage, key, rebuild_parts):
+            available = True
+        else:
+            available = upload_parts(storage, key, local, checksum, deadline)
+    if available and archive.checksum is None:
+        index = {"version": archive.version, "url": archive.url, "sha256": checksum}
+        try:
+            put_object(storage, archive.index_key, json.dumps(index).encode())
+        except UploadPending as error:
+            print(f"::notice::{error}. The next run will retry the archive index.", flush=True)
+
+
+def sync(storage, rebuild_parts, selected_package):
     deadline = time.monotonic() + UPLOAD_BUDGET
+    catalog = json.loads(CATALOG.read_text())
+    packages = [
+        (group, name, config)
+        for group, section in catalog.items()
+        for name, config in section.items()
+        if not selected_package or name == selected_package
+    ]
+    if not packages:
+        raise ValueError(f"{selected_package} is not in the Homebrew mirror catalog")
+    start = (int(os.environ.get("GITHUB_RUN_NUMBER", "1")) - 1) % len(packages)
+    errors = []
     with requests.Session() as session:
         session.mount(
             "https://",
@@ -193,29 +233,31 @@ def sync(storage, rebuild_parts):
                 total=3, backoff_factor=2, status_forcelist=(429, 500, 502, 503, 504)
             )),
         )
-        for cask, repository in json.loads(CATALOG.read_text()).items():
-            with session.get(
-                f"https://formulae.brew.sh/api/cask/{cask}.json", timeout=(15, 60)
-            ) as response:
-                response.raise_for_status()
-                metadata = response.json()
-            print(f"Checking {cask} {metadata['version']}", flush=True)
-            for key, (url, sha256) in macos_assets(cask, repository, metadata).items():
-                if time.monotonic() >= deadline:
-                    print("::notice::The next run will check the remaining packages.", flush=True)
-                    return
-                if cache_is_fresh(storage, key, rebuild_parts):
-                    print(f"Already cached: {key}", flush=True)
-                    continue
-                with TemporaryDirectory() as directory:
-                    archive = Path(directory) / key.rsplit("/", 1)[-1]
-                    download_archive(session, url, archive, sha256)
-                    upload_parts(storage, key, archive, sha256, deadline)
+        for group, name, config in packages[start:] + packages[:start]:
+            if time.monotonic() >= deadline:
+                print("::notice::The next run will check the remaining packages.", flush=True)
+                break
+            print(f"Checking {name}", flush=True)
+            try:
+                for archive in configured_archives(session, group, name, config):
+                    if time.monotonic() < deadline:
+                        sync_archive(storage, session, archive, rebuild_parts, deadline)
+            except requests.RequestException as error:
+                reason = type(error).__name__
+                if error.response is not None:
+                    reason = f"HTTP {error.response.status_code}"
+                print(f"::warning::{name}: upstream download failed ({reason}); retry on a later run", flush=True)
+            except (RuntimeError, ValueError) as error:
+                errors.append(name)
+                print(f"::error::{error}", flush=True)
+    if errors:
+        raise RuntimeError(f"Could not verify or publish: {', '.join(errors)}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rebuild-parts", action="store_true")
+    parser.add_argument("--package")
     args = parser.parse_args()
     endpoint = urlsplit(os.environ["RUSTFS_ENDPOINT"])
     if endpoint.scheme != "https" or not endpoint.hostname:
@@ -230,7 +272,7 @@ def main():
             retries=Retry(total=2, status_forcelist=(502, 503, 504)),
         ),
     )
-    sync(storage, args.rebuild_parts)
+    sync(storage, args.rebuild_parts, args.package)
 
 
 if __name__ == "__main__":

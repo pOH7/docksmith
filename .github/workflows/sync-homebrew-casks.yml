@@ -1,10 +1,14 @@
-name: Sync Homebrew casks to RustFS
+name: Sync Homebrew packages to RustFS
 
 on:
   schedule:
     - cron: '41 * * * *'
   workflow_dispatch:
     inputs:
+      package:
+        description: Cask token or fully qualified formula. Leave blank to check the catalog.
+        type: string
+        required: false
       rebuild_parts:
         description: Build resumable parts for packages already cached as whole archives
         type: boolean
@@ -37,11 +41,15 @@ jobs:
           RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_HOMEBREW_ACCESS_KEY }}
           RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_HOMEBREW_SECRET_KEY }}
           REBUILD_PARTS: ${{ inputs.rebuild_parts || false }}
+          PACKAGE: ${{ inputs.package }}
         run: |
           export TMPDIR="$MIRROR_TMP"
           args=()
           if [ "$REBUILD_PARTS" = 'true' ]; then
             args+=(--rebuild-parts)
+          fi
+          if [ -n "$PACKAGE" ]; then
+            args+=(--package "$PACKAGE")
           fi
           "$MIRROR_TMP/venv/bin/python" .github/scripts/sync_homebrew_casks.py "${args[@]}"
       - name: Clean up temporary files
