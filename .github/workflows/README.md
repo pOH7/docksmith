@@ -50,8 +50,9 @@ See individual workflow files for more examples.
 
 ## Homebrew cask archives
 
-`sync-homebrew-casks.yml` mirrors the macOS assets for the casks in
-`.github/homebrew-casks.json`. Each cask maps to its upstream GitHub release
+`sync-homebrew-casks.yml` checks for updates hourly and can be dispatched
+manually. It mirrors the macOS assets for the casks in `.github/homebrew-casks.json`.
+Each cask maps to its upstream GitHub release
 repository. The Tokyo OCI runner verifies the archives against Homebrew's
 SHA-256 values and uploads them to the private RustFS `homebrew-cask-cache`
 bucket as 60 KiB objects. A rerun reuses verified part keys already present in

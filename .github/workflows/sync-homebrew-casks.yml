@@ -1,6 +1,8 @@
 name: Sync Homebrew casks to RustFS
 
 on:
+  schedule:
+    - cron: '41 * * * *'
   workflow_dispatch:
     inputs:
       rebuild_parts:
