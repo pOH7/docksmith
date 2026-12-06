@@ -28,15 +28,17 @@ trap 'rm -rf -- "$temporary"' EXIT
 mirror="${HOMEBREW_RUSTFS_REMOTE:-brew-cache/homebrew-cask-cache}"
 object="${mirror%/}/casks/$cask/$sha256/$filename"
 archive="$temporary/$filename"
-if mc stat "$object" >/dev/null 2>&1; then
-  mc cp --quiet "$object" "$archive"
+if mc stat --json "$object" 2>/dev/null | jq -es --arg name "$filename" '
+  any(.[]; .status == "success" and .type == "file" and .name == $name and .size > 0)
+' >/dev/null; then
+  mc cp --quiet "$object" "$archive" >/dev/null
 else
   manifest="$temporary/manifest.json"
   mc cat "$object.parts.json" > "$manifest"
   part_size="$(jq -er --arg sha "$sha256" 'select(.schema == 1 and .sha256 == $sha) | .part_size |
     select(type == "number" and . == floor and . > 0 and . <= 5242880)' "$manifest")"
   mkdir "$temporary/parts"
-  mc cp --quiet --recursive --max-workers 16 "$object.parts/$part_size/" "$temporary/parts/"
+  mc cp --quiet --recursive --max-workers 16 "$object.parts/$part_size/" "$temporary/parts/" >/dev/null
   python3 - "$manifest" "$temporary/parts" "$archive" "$sha256" <<'PY'
 import hashlib
 import json
