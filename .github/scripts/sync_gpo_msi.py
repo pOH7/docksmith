@@ -119,14 +119,17 @@ def upload_whole(storage, key, file, checksum, deadline):
     result = subprocess.run(
         ["curl", "--http1.1", "--silent", "--noproxy", "*",
          "--connect-timeout", "8", "--max-time", str(timeout), "--speed-limit", "2048", "--speed-time", "15",
-         "--upload-file", str(file), "--header", f"Content-MD5: {checksum}",
-         "--output", os.devnull, "--write-out", "%{http_code}", "--config", "-"],
+         # Start the body immediately so the public reverse proxies never have to relay 100 Continue.
+         "--upload-file", str(file), "--header", "Expect:", "--header", f"Content-MD5: {checksum}",
+         "--output", os.devnull, "--write-out", "%{http_code} %{size_upload}", "--config", "-"],
         input=f'url = "{url}"\n', text=True, capture_output=True, check=False,
     )
-    if result.returncode == 0 and result.stdout in ("200", "201", "204"):
+    status, _, sent = result.stdout.partition(" ")
+    if result.returncode == 0 and status in ("200", "201", "204") and sent == str(file.stat().st_size):
         print(f"Cached whole object: {key}", flush=True)
         return True
-    print(f"{file.name}: whole upload did not complete (HTTP {result.stdout}, curl {result.returncode})", flush=True)
+    print(f"{file.name}: whole upload did not complete (HTTP {status}, {sent} bytes sent, curl {result.returncode})",
+          flush=True)
     return False
 
 
@@ -149,11 +152,12 @@ def sync(storage, selected):
                     deadline = min(overall, time.monotonic() + budget)
                     with TemporaryDirectory() as directory:
                         file = Path(directory) / name
+                        print(f"Downloading {name} ({size} bytes)", flush=True)
                         md5 = download(session, url, file, checksum, size, deadline)
-                        complete = upload_whole(storage, key, file, md5, min(deadline, time.monotonic() + 60))
+                        complete = upload_whole(storage, key, file, md5, deadline)
                         if not complete:
                             complete = upload_parts(storage, key, file, checksum, deadline, bucket=BUCKET)
-                        if not complete and selected != "all":
+                        if not complete:
                             failures.append(app)
             except (ValueError, KeyError, OSError, S3Error, requests.RequestException,
                     urllib3.exceptions.HTTPError) as error:
