@@ -37,9 +37,9 @@ class UploadPending(Exception):
     """A transient error left an object ready to retry."""
 
 
-def read_json_object(storage, key):
+def read_json_object(storage, key, *, bucket=BUCKET):
     try:
-        response = storage.get_object(BUCKET, key)
+        response = storage.get_object(bucket, key)
     except S3Error as error:
         if error.code == "NoSuchKey":
             return None
@@ -51,18 +51,18 @@ def read_json_object(storage, key):
         response.release_conn()
 
 
-def cache_is_fresh(storage, key, rebuild_parts):
+def cache_is_fresh(storage, key, rebuild_parts, *, bucket=BUCKET):
     now = datetime.now(timezone.utc)
     if not rebuild_parts:
         try:
-            whole_archive = storage.stat_object(BUCKET, key)
+            whole_archive = storage.stat_object(bucket, key)
             if whole_archive.last_modified + REFRESH_AFTER > now:
                 return True
         except S3Error as error:
             if error.code != "NoSuchKey":
                 raise
 
-    manifest = read_json_object(storage, f"{key}.parts.json")
+    manifest = read_json_object(storage, f"{key}.parts.json", bucket=bucket)
     return manifest is not None and datetime.fromisoformat(manifest["refresh_at"]) > now
 
 
@@ -84,10 +84,10 @@ def download_archive(session, url, archive, expected_sha256):
     return actual_sha256
 
 
-def put_object(storage, key, data):
+def put_object(storage, key, data, *, bucket=BUCKET):
     md5 = hashlib.md5(data, usedforsecurity=False).digest()
     checksum = b64encode(md5).decode("ascii")
-    url = storage.presigned_put_object(BUCKET, key, expires=timedelta(minutes=15))
+    url = storage.presigned_put_object(bucket, key, expires=timedelta(minutes=15))
     with NamedTemporaryFile() as part:
         part.write(data)
         part.flush()
@@ -114,13 +114,13 @@ def put_object(storage, key, data):
     raise UploadPending(f"Could not upload {key}: {result}")
 
 
-def upload_parts(storage, key, archive, expected_sha256, deadline):
+def upload_parts(storage, key, archive, expected_sha256, deadline, *, bucket=BUCKET):
     size = archive.stat().st_size
     part_count = (size + PART_SIZE - 1) // PART_SIZE
     prefix = f"{key}.parts/{PART_SIZE}/"
     existing = {
         item.object_name: item
-        for item in storage.list_objects(BUCKET, prefix=prefix, recursive=True)
+        for item in storage.list_objects(bucket, prefix=prefix, recursive=True)
     }
     cutoff = datetime.now(timezone.utc) - REFRESH_AFTER
 
@@ -137,7 +137,7 @@ def upload_parts(storage, key, archive, expected_sha256, deadline):
         if time.monotonic() >= deadline:
             return None
         try:
-            return put_object(storage, part_key, data)
+            return put_object(storage, part_key, data, bucket=bucket)
         except UploadPending as error:
             print(error, flush=True)
             return None
@@ -166,7 +166,7 @@ def upload_parts(storage, key, archive, expected_sha256, deadline):
         "refresh_at": (earliest + REFRESH_AFTER).isoformat(),
     }
     try:
-        put_object(storage, f"{key}.parts.json", json.dumps(manifest).encode())
+        put_object(storage, f"{key}.parts.json", json.dumps(manifest).encode(), bucket=bucket)
     except UploadPending as error:
         print(f"::notice::{error}. The next run will retry the manifest.", flush=True)
         return False
