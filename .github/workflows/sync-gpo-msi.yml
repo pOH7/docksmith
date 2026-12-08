@@ -22,7 +22,6 @@ jobs:
   sync:
     if: github.repository == 'pOH7/docksmith' && github.ref == 'refs/heads/master'
     runs-on: docksmith-oci
-    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
