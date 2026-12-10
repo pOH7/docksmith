@@ -50,25 +50,23 @@ See individual workflow files for more examples.
 
 ## Homebrew package archives
 
-`sync-homebrew-casks.yml` checks for updates hourly and can be dispatched
-manually for a single package or the catalog. The catalog in
-`.github/homebrew-mirror.json` covers proxy-routed casks and tap formula
-archives on the Apple Silicon Mac. The Mac's core bottles use the Tsinghua
-mirror. The Tokyo OCI runner verifies Homebrew's published SHA-256 values and
-uploads to the private RustFS `homebrew-cask-cache` bucket in 60 KiB parts.
+The Tokyo OCI runner dispatches the Homebrew cache workflow hourly and
+checks the catalog in `.github/homebrew-mirror.json`. It covers proxy-routed
+casks and tap formula archives on the Apple Silicon Mac. The Mac's core
+bottles use the Tsinghua mirror. The runner verifies Homebrew's published
+SHA-256 values and uploads to the private RustFS `homebrew-cask-cache` bucket
+in 60 KiB parts.
 Logitech G HUB uses a digest computed from its HTTPS download because its cask
 declares `no_check`. Its RustFS index binds the digest to the cask's URL and version.
 
 Each catalog run rotates the starting package and gives each archive a
 five-minute window to start uploads within the run's 20-minute window. A
 rerun reuses verified part keys already present in RustFS and publishes the
-manifest after every part is present. A sync refreshes parts that reach six
-days of age.
+manifest after every part is present. An incomplete run immediately dispatches
+its successor. A sync refreshes parts that reach six days of age.
 
-Set the Actions variable `RUSTFS_HOMEBREW_ENDPOINT` to the HTTPS S3 endpoint.
-Set `RUSTFS_HOMEBREW_ACCESS_KEY` and `RUSTFS_HOMEBREW_SECRET_KEY` to the
-bucket-scoped writer credentials. Configure the Mac's `brew-cache` alias in
-`mc` for path-style S3 with read-only credentials. The helper caches archives
+Configure the Mac's `brew-cache` alias in `mc` for path-style S3 with
+read-only credentials. The helper caches archives
 for the versions described by the Mac's current Homebrew metadata.
 
 ```sh

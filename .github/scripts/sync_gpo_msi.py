@@ -18,7 +18,7 @@ from minio import Minio
 from minio.error import S3Error
 from urllib3.util.retry import Retry
 
-from sync_homebrew_casks import cache_is_fresh, upload_parts
+from rustfs_parts import cache_is_fresh, upload_parts
 
 BUCKET = "gpo-msi-candidates"
 REPOS = {
