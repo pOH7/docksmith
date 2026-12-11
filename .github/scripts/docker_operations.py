@@ -94,8 +94,15 @@ class DockerOperations:
         """
         logger.info(f"Pushing {repository}:{tag}")
 
-        retry_delays = (5, 10, 20, 40)
-        transient_errors = ('tls handshake timeout', 'i/o timeout', 'connection reset by peer')
+        retry_delays = (5, 10, 20, 40, 40, 40)
+        transient_errors = (
+            'tls handshake timeout',
+            'timeout awaiting response headers',
+            'i/o timeout',
+            'connection reset by peer',
+            'context deadline exceeded',
+            'unexpected eof',
+        )
         for attempt in range(len(retry_delays) + 1):
             try:
                 for line in self.client.images.push(repository, tag=tag, stream=True, decode=True):
