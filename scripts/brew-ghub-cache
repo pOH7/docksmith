@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Warm the macOS G HUB installer's component cache from RustFS."""
+
+import hashlib
+import json
+import lzma
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+CACHE = Path("/Library/Application Support/Logi/LGHUB/cache")
+DEPOTS = {"core", "core_assets"}
+CHECKSUM = re.compile(r"[a-f0-9]{64}")
+
+
+def load_depots(remote, version):
+    data = json.loads(subprocess.check_output(["mc", "cat", f"{remote}/catalog/{version}.json"]))
+    if data["schema"] != 1 or data["version"] != version:
+        raise ValueError("RustFS does not have an index for this G HUB version")
+    depots = data["depots"]
+    if len(depots) != len(DEPOTS) or {depot["name"] for depot in depots} != DEPOTS:
+        raise ValueError("RustFS lists an incomplete G HUB depot set")
+    for depot in depots:
+        if (
+            not CHECKSUM.fullmatch(depot["sha256"])
+            or not CHECKSUM.fullmatch(depot["packed_sha256"])
+            or type(depot["size"]) is not int
+            or not 0 < depot["size"] <= 4 * 1024**3
+        ):
+            raise ValueError(f"RustFS published invalid metadata for {depot['name']}")
+    return depots
+
+
+def verify(source, size, sha256, output=None):
+    digest = hashlib.sha256()
+    count = 0
+    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+        count += len(chunk)
+        if count > size:
+            return False
+        digest.update(chunk)
+        if output is not None:
+            output.write(chunk)
+    return count == size and digest.hexdigest() == sha256
+
+
+def warm_cache(remote, version):
+    depots = load_depots(remote, version)
+    download = Path(__file__).resolve().with_name("brew-rustfs-archive")
+    with TemporaryDirectory(prefix="brew-ghub-cache-") as directory:
+        staging = Path(directory)
+        ready = []
+        for depot in depots:
+            name, sha256, size = (depot[field] for field in ("name", "sha256", "size"))
+            cached = CACHE / sha256
+            if cached.is_file() and cached.stat().st_size == size:
+                with cached.open("rb") as source:
+                    matches = verify(source, size, sha256)
+                if matches:
+                    print(f"Already cached G HUB {name} with verified SHA-256.", flush=True)
+                    continue
+            packed = staging / f"{name}.depot.xz"
+            print(f"Fetching G HUB {name} from RustFS.", flush=True)
+            subprocess.run([
+                str(download), f"{remote}/{sha256}/{packed.name}", depot["packed_sha256"], str(packed),
+            ], check=True)
+            staged = staging / sha256
+            with lzma.open(packed, "rb") as source, staged.open("wb") as output:
+                if not verify(source, size, sha256, output):
+                    raise ValueError(f"G HUB {name} does not match its expected SHA-256 and size")
+            packed.unlink()
+            ready.append((name, staged))
+
+        if ready:
+            install = ["sudo", "/usr/bin/install", "-o", "root", "-g", "wheel"]
+            if not CACHE.is_dir():
+                subprocess.run(install + ["-d", "-m", "0755", str(CACHE)], check=True)
+            for name, staged in ready:
+                subprocess.run(install + ["-S", "-m", "0644", str(staged), str(CACHE / staged.name)], check=True)
+                print(f"Cached G HUB {name} with verified SHA-256.", flush=True)
+
+
+def main():
+    os.environ["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+    try:
+        metadata = json.loads(subprocess.check_output(["brew", "info", "--json=v2", "--cask", "logitech-g-hub"]))
+        version = metadata["casks"][0]["version"]
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            raise ValueError("Homebrew returned an unsupported G HUB version")
+        mirror = os.environ.get("HOMEBREW_RUSTFS_REMOTE") or "brew-cache/homebrew-cask-cache"
+        warm_cache(f"{mirror.rstrip('/')}/casks/logitech-g-hub/depots", version)
+    except (subprocess.CalledProcessError, OSError, EOFError, IndexError, KeyError,
+            ValueError, TypeError, lzma.LZMAError) as error:
+        print(f"Could not prepare the G HUB component cache: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

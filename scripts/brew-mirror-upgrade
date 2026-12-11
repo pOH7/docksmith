@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf 'Usage: %s [--dry-run] [--refresh-taps]\n' "${0##*/}"
+}
+
+dry_run=false
+refresh_taps=false
+for option in "$@"; do
+  case "$option" in
+    --dry-run) dry_run=true ;;
+    --refresh-taps) refresh_taps=true ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+catalog="$script_dir/../.github/homebrew-mirror.json"
+
+if "$refresh_taps" && ! "$dry_run"; then
+  brew update
+fi
+
+# Load the Homebrew API data once. The prefetch and upgrade must use the
+# same definitions so Homebrew looks up the verified archive we cached.
+export HOMEBREW_NO_AUTO_UPDATE=1
+updates="$(HOMEBREW_FORCE_API_AUTO_UPDATE=1 brew outdated --json=v2 --greedy-auto-updates)"
+plan="$(printf '%s\n' "$updates" | jq -r --slurpfile catalog "$catalog" '
+  (.formulae[] | .name as $name |
+    ["--formula", $name, (if .pinned then "pinned" elif $catalog[0].formulae[$name] then "rustfs" else "homebrew" end)]),
+  (.casks[] | .name as $name |
+    ["--cask", $name, (if .pinned then "pinned" elif $catalog[0].casks[$name] then "rustfs" else "homebrew" end)])
+  | @tsv
+')"
+if [[ -z $plan ]]; then
+  printf 'No Homebrew updates available.\n'
+  exit 0
+fi
+
+formulae=()
+casks=()
+pending=()
+while IFS=$'\t' read -r kind package source; do
+  if [[ $source == pinned ]]; then
+    printf 'Pinned: %s\n' "$package"
+    continue
+  fi
+  if "$dry_run"; then
+    printf '%s %s via %s\n' "$kind" "$package" "$source"
+    continue
+  fi
+  if [[ $source == rustfs ]] && ! "$script_dir/brew-package-cache" "$kind" "$package"; then
+    pending+=("$package")
+    continue
+  fi
+  if [[ $kind == --cask && $package == logitech-g-hub ]] && ! "$script_dir/brew-ghub-cache"; then
+    pending+=("$package")
+    continue
+  fi
+  if [[ $kind == --formula ]]; then
+    formulae+=("$package")
+  else
+    casks+=("$package")
+  fi
+done <<< "$plan"
+
+result=0
+if (( ${#formulae[@]} )) && ! brew upgrade --formula "${formulae[@]}"; then
+  result=1
+fi
+if (( ${#casks[@]} )) && ! brew upgrade --cask --greedy-auto-updates "${casks[@]}"; then
+  result=1
+fi
+if (( ${#pending[@]} )); then
+  printf '\nSkipped because the verified RustFS downloads could not be prepared:\n' >&2
+  printf '  %s\n' "${pending[@]}" >&2
+  result=1
+fi
+exit "$result"

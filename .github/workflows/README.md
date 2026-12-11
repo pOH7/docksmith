@@ -50,7 +50,7 @@ See individual workflow files for more examples.
 
 ## Homebrew package archives
 
-The Tokyo OCI runner dispatches the Homebrew cache workflow hourly and
+The Tokyo Lightsail runner dispatches the Homebrew cache workflow hourly and
 checks the catalog in `.github/homebrew-mirror.json`. It covers proxy-routed
 casks and tap formula archives on the Apple Silicon Mac. The Mac's core
 bottles use the Tsinghua mirror. The runner verifies Homebrew's published
@@ -81,6 +81,13 @@ verify and assemble the parts. It checks the archive before writing to
 Homebrew's download cache. The Mac still obtains tap definitions through
 Homebrew. A missing archive and manifest means that package version is
 pending in the mirror.
+
+`./scripts/brew-mirror-upgrade` caches the G HUB installer and preloads
+`core` and `core_assets` into the macOS G HUB cache using `sudo`. The
+installer still gets its signed update manifests from Logitech through the
+existing network route. A missing G HUB depot index or a failed checksum
+leaves the cask pending. To preload the components on their own, run
+`./scripts/brew-ghub-cache`.
 
 ## Security maintenance images
 

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+object="$1"
+sha256="$2"
+destination="$3"
+filename="${object##*/}"
+if [[ ! $sha256 =~ ^[a-f0-9]{64}$ || ! $filename =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]]; then
+  printf 'Invalid RustFS archive name or SHA-256.\n' >&2
+  exit 2
+fi
+
+mkdir -p -- "$(dirname "$destination")"
+temporary="$(mktemp -d "${destination}.rustfs.XXXXXX")"
+trap 'rm -rf -- "$temporary"' EXIT
+archive="$temporary/$filename"
+if mc stat --json "$object" 2>/dev/null | jq -es --arg name "$filename" '
+  any(.[]; .status == "success" and .type == "file" and .name == $name and .size > 0)
+' >/dev/null; then
+  mc cp --quiet "$object" "$archive" >/dev/null
+else
+  manifest="$temporary/manifest.json"
+  mc cat "$object.parts.json" > "$manifest"
+  part_size="$(jq -er --arg sha "$sha256" 'select(.schema == 1 and .sha256 == $sha) | .part_size |
+    select(type == "number" and . == floor and . > 0 and . <= 5242880)' "$manifest")"
+  mkdir "$temporary/parts"
+  mc cp --quiet --recursive --max-workers 16 "$object.parts/$part_size/" "$temporary/parts/" >/dev/null
+  python3 - "$manifest" "$temporary/parts" "$archive" "$sha256" <<'PY'
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+manifest_path, parts_path, archive_path = map(Path, sys.argv[1:4])
+manifest = json.loads(manifest_path.read_text())
+if manifest["sha256"] != sys.argv[4]:
+    raise SystemExit("The RustFS manifest does not match the expected archive checksum.")
+size, part_size = manifest["size"], manifest["part_size"]
+parts = sorted(parts_path.iterdir())
+if type(size) is not int or size <= 0 or len(parts) != (size + part_size - 1) // part_size:
+    raise SystemExit("The RustFS archive has an incomplete set of parts.")
+with archive_path.open("wb") as archive:
+    for index, part in enumerate(parts):
+        name = re.fullmatch(rf"{index:08d}-([a-f0-9]{{64}})", part.name)
+        data = part.read_bytes()
+        expected_size = min(part_size, size - index * part_size)
+        if not name or len(data) != expected_size or hashlib.sha256(data).hexdigest() != name[1]:
+            raise SystemExit(f"RustFS part {index} failed verification.")
+        archive.write(data)
+PY
+fi
+if ! printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 --check --status; then
+  printf 'SHA-256 mismatch for %s.\n' "$object" >&2
+  exit 1
+fi
+mv -f -- "$archive" "$destination"
