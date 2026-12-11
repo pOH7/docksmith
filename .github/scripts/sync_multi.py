@@ -305,7 +305,8 @@ def main():
 
             elif comp_type == 'dockerfile':
                 # Build from Dockerfile
-                dockerfile = component.get('dockerfile')
+                dockerfile_path = component.get('dockerfile_path')
+                dockerfile = Path(dockerfile_path).read_text(encoding='utf-8') if dockerfile_path else component['dockerfile']
                 image_name = component.get('image_name')
                 build_and_push_image(docker_ops, dockerfile, image_name,
                                    new_version, docker_registry, registry_namespace)

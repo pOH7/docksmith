@@ -100,6 +100,7 @@ class DockerOperations:
             'timeout awaiting response headers',
             'i/o timeout',
             'connection reset by peer',
+            'broken pipe',
             'context deadline exceeded',
             'unexpected eof',
         )
