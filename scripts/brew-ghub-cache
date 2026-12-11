@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Warm the macOS G HUB installer's component cache from RustFS."""
+"""Run the Homebrew G HUB installer with the verified RustFS components."""
 
+import fcntl
 import hashlib
 import json
 import lzma
 import os
 import re
+import select
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +16,7 @@ from tempfile import TemporaryDirectory
 
 
 CACHE = Path("/Library/Application Support/Logi/LGHUB/cache")
+LOGS = Path("/Library/Logs/Logi/GHUB/installer")
 DEPOTS = {"core", "core_assets"}
 CHECKSUM = re.compile(r"[a-f0-9]{64}")
 
@@ -48,51 +52,121 @@ def verify(source, size, sha256, output=None):
     return count == size and digest.hexdigest() == sha256
 
 
-def warm_cache(remote, version):
+def stage_depots(remote, version, staging):
     depots = load_depots(remote, version)
     download = Path(__file__).resolve().with_name("brew-rustfs-archive")
-    with TemporaryDirectory(prefix="brew-ghub-cache-") as directory:
-        staging = Path(directory)
-        ready = []
-        for depot in depots:
-            name, sha256, size = (depot[field] for field in ("name", "sha256", "size"))
-            cached = CACHE / sha256
-            if cached.is_file() and cached.stat().st_size == size:
-                with cached.open("rb") as source:
-                    matches = verify(source, size, sha256)
-                if matches:
-                    print(f"Already cached G HUB {name} with verified SHA-256.", flush=True)
-                    continue
+    for depot in depots:
+        name, sha256, size = (depot[field] for field in ("name", "sha256", "size"))
+        cached = CACHE / sha256
+        staged = staging / sha256
+        if cached.is_file() and cached.stat().st_size == size:
+            with cached.open("rb") as source, staged.open("wb") as output:
+                matches = verify(source, size, sha256, output)
+        else:
+            matches = False
+        if not matches:
             packed = staging / f"{name}.depot.xz"
             print(f"Fetching G HUB {name} from RustFS.", flush=True)
             subprocess.run([
                 str(download), f"{remote}/{sha256}/{packed.name}", depot["packed_sha256"], str(packed),
             ], check=True)
-            staged = staging / sha256
             with lzma.open(packed, "rb") as source, staged.open("wb") as output:
                 if not verify(source, size, sha256, output):
                     raise ValueError(f"G HUB {name} does not match its expected SHA-256 and size")
             packed.unlink()
-            ready.append((name, staged))
+        print(f"Staged G HUB {name} with verified SHA-256.", flush=True)
 
-        if ready:
-            install = ["sudo", "/usr/bin/install", "-o", "root", "-g", "wheel"]
-            if not CACHE.is_dir():
-                subprocess.run(install + ["-d", "-m", "0755", str(CACHE)], check=True)
-            for name, staged in ready:
-                subprocess.run(install + ["-S", "-m", "0644", str(staged), str(CACHE / staged.name)], check=True)
-                print(f"Cached G HUB {name} with verified SHA-256.", flush=True)
+
+def publish_after_cleanup(sources, parent=CACHE.parent, control=sys.stdin):
+    if os.geteuid() != 0 or len(sources) != len(DEPOTS) or any(
+        not CHECKSUM.fullmatch(source.name) for source in sources
+    ):
+        raise ValueError("Invalid G HUB cache publication request")
+    parent.parent.mkdir(mode=0o755, exist_ok=True)
+    lock = parent.parent / ".docksmith-ghub.lock"
+    with lock.open("a") as guard:
+        fcntl.flock(guard.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with TemporaryDirectory(prefix=".docksmith-ghub-", dir=parent.parent) as directory:
+            staging = Path(directory)
+            for source in sources:
+                target = staging / source.name
+                shutil.copyfile(source, target)
+                target.chmod(0o644)
+
+            # The installer removes its entire data directory on startup.
+            # Stage on the same filesystem so publication after cleanup only
+            # requires renaming the files, before the online checks finish.
+            parent.mkdir(mode=0o755, exist_ok=True)
+            old = parent.stat()
+            print("ready", flush=True)
+            while not select.select([control], [], [], 0.01)[0]:
+                try:
+                    current = parent.stat()
+                except FileNotFoundError:
+                    break
+                if (current.st_dev, current.st_ino) != (old.st_dev, old.st_ino):
+                    break
+            else:
+                return 1
+
+            cache = parent / "cache"
+            cache.mkdir(mode=0o755, parents=True, exist_ok=True)
+            for source in sources:
+                (staging / source.name).replace(cache / source.name)
+            return 0
+
+
+def cache_hits_since(offsets):
+    hits = set()
+    for log in LOGS.glob("installer_*.log"):
+        with log.open() as source:
+            offset = offsets.get(log, 0)
+            source.seek(offset if offset <= log.stat().st_size else 0)
+            for line in source:
+                hit = re.search(r"We have a valid cache entry for (core|core_assets)\b", line)
+                if hit:
+                    hits.add(hit[1])
+    return hits
+
+
+def run_install(action, staging):
+    subprocess.run(["sudo", "-v"], check=True)
+    offsets = {log: log.stat().st_size for log in LOGS.glob("installer_*.log")}
+    publisher = [
+        "sudo", "-n", "/usr/bin/python3", str(Path(__file__).resolve()), "--publish-cache",
+        *map(str, sorted(staging.iterdir())),
+    ]
+    with subprocess.Popen(publisher, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as worker:
+        try:
+            if worker.stdout.readline().strip() != "ready":
+                raise ValueError("Could not start the G HUB cache publisher")
+            command = ["brew", action, "--cask"]
+            if action == "upgrade":
+                command.append("--greedy-auto-updates")
+            subprocess.run([*command, "logitech-g-hub"], check=True)
+        finally:
+            worker.stdin.close()
+    if worker.returncode or cache_hits_since(offsets) != DEPOTS:
+        raise ValueError("G HUB did not report cache hits for both components")
+    print("G HUB confirmed RustFS cache hits for core and core_assets.", flush=True)
 
 
 def main():
     os.environ["HOMEBREW_NO_AUTO_UPDATE"] = "1"
     try:
+        if sys.argv[1:2] == ["--publish-cache"]:
+            return publish_after_cleanup([Path(arg) for arg in sys.argv[2:]])
+        if sys.argv[1:] not in ([], ["--reinstall"]):
+            raise ValueError("Usage: brew-ghub-cache [--reinstall]")
         metadata = json.loads(subprocess.check_output(["brew", "info", "--json=v2", "--cask", "logitech-g-hub"]))
         version = metadata["casks"][0]["version"]
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
             raise ValueError("Homebrew returned an unsupported G HUB version")
         mirror = os.environ.get("HOMEBREW_RUSTFS_REMOTE") or "brew-cache/homebrew-cask-cache"
-        warm_cache(f"{mirror.rstrip('/')}/casks/logitech-g-hub/depots", version)
+        with TemporaryDirectory(prefix="brew-ghub-cache-") as directory:
+            staging = Path(directory)
+            stage_depots(f"{mirror.rstrip('/')}/casks/logitech-g-hub/depots", version, staging)
+            run_install("reinstall" if sys.argv[1:] else "upgrade", staging)
     except (subprocess.CalledProcessError, OSError, EOFError, IndexError, KeyError,
             ValueError, TypeError, lzma.LZMAError) as error:
         print(f"Could not prepare the G HUB component cache: {error}", file=sys.stderr)

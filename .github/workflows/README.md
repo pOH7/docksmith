@@ -82,12 +82,13 @@ Homebrew's download cache. The Mac still obtains tap definitions through
 Homebrew. A missing archive and manifest means that package version is
 pending in the mirror.
 
-`./scripts/brew-mirror-upgrade` caches the G HUB installer and preloads
-`core` and `core_assets` into the macOS G HUB cache using `sudo`. The
-installer still gets its signed update manifests from Logitech through the
-existing network route. A missing G HUB depot index or a failed checksum
-leaves the cask pending. To preload the components on their own, run
-`./scripts/brew-ghub-cache`.
+`./scripts/brew-mirror-upgrade` stages the G HUB installer and both components
+from RustFS. It uses `sudo` to populate the G HUB cache after the installer
+clears its data directory and checks the installer log for a hit on both
+`core` and `core_assets`. The installer still gets its signed manifests from
+Logitech through the existing network route. To retry the same version, first
+run `./scripts/brew-package-cache --cask logitech-g-hub`, then
+`./scripts/brew-ghub-cache --reinstall`.
 
 ## Security maintenance images
 

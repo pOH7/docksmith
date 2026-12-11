@@ -42,6 +42,7 @@ fi
 formulae=()
 casks=()
 pending=()
+ghub=false
 while IFS=$'\t' read -r kind package source; do
   if [[ $source == pinned ]]; then
     printf 'Pinned: %s\n' "$package"
@@ -55,8 +56,8 @@ while IFS=$'\t' read -r kind package source; do
     pending+=("$package")
     continue
   fi
-  if [[ $kind == --cask && $package == logitech-g-hub ]] && ! "$script_dir/brew-ghub-cache"; then
-    pending+=("$package")
+  if [[ $kind == --cask && $package == logitech-g-hub ]]; then
+    ghub=true
     continue
   fi
   if [[ $kind == --formula ]]; then
@@ -71,6 +72,9 @@ if (( ${#formulae[@]} )) && ! brew upgrade --formula "${formulae[@]}"; then
   result=1
 fi
 if (( ${#casks[@]} )) && ! brew upgrade --cask --greedy-auto-updates "${casks[@]}"; then
+  result=1
+fi
+if "$ghub" && ! "$script_dir/brew-ghub-cache"; then
   result=1
 fi
 if (( ${#pending[@]} )); then

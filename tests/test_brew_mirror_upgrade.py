@@ -6,6 +6,7 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -115,7 +116,6 @@ exit 1
             "cache --cask logitech-g-hub",
             "warm G HUB",
         ])
-        self.assertIn("logitech-g-hub", result.stderr)
 
         self.calls.unlink()
         self.write_mock(ghub_cache, """
@@ -123,16 +123,17 @@ printf 'warm G HUB\n' >> "$UPGRADE_TEST_ROOT/calls"
 """)
         result = self.run_upgrade()
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(self.calls.read_text().splitlines()[-2:], [
+        self.assertEqual(self.calls.read_text().splitlines(), [
+            "brew outdated --json=v2 --greedy-auto-updates",
+            "cache --cask logitech-g-hub",
             "warm G HUB",
-            "brew upgrade --cask --greedy-auto-updates logitech-g-hub",
         ])
 
 
 class GHubCacheTests(unittest.TestCase):
-    def test_depots_are_verified_before_any_privileged_install(self):
+    def test_depots_are_verified_while_staging(self):
         ghub = runpy.run_path(str(SCRIPTS / "brew-ghub-cache"))
-        warm_cache = ghub["warm_cache"]
+        stage_depots = ghub["stage_depots"]
         first = b"core component"
         second = b"assets component"
         depots = []
@@ -142,31 +143,52 @@ class GHubCacheTests(unittest.TestCase):
                 "name": name, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
                 "packed_sha256": hashlib.sha256(lzma.compress(body)).hexdigest(),
             })
-        commands = []
-
         def run(args, *, check):
-            commands.append(args)
-            if args[0] != "sudo":
-                depot = Path(args[3])
-                name = depot.name.split(".")[0]
-                depot.write_bytes(lzma.compress(payload[name]))
+            self.assertNotEqual(args[0], "sudo")
+            depot = Path(args[3])
+            name = depot.name.split(".")[0]
+            depot.write_bytes(lzma.compress(payload[name]))
 
         with tempfile.TemporaryDirectory() as directory:
-            cache = Path(directory)
+            staging = Path(directory)
             with (
-                patch.dict(warm_cache.__globals__, {"CACHE": cache, "load_depots": lambda *args: depots}),
+                patch.dict(stage_depots.__globals__, {"CACHE": staging / "cache", "load_depots": lambda *args: depots}),
                 patch("subprocess.run", side_effect=run),
             ):
-                # Even an already staged and verified core must wait for core_assets.
                 payload["core_assets"] = b"incorrect content"
                 with self.assertRaisesRegex(ValueError, "core_assets"):
-                    warm_cache("fixture", "2026.8.1032159")
-                self.assertFalse(any(command[0] == "sudo" for command in commands))
+                    stage_depots("fixture", "2026.8.1032159", staging)
 
-                commands.clear()
                 payload["core_assets"] = second
-                warm_cache("fixture", "2026.8.1032159")
-                self.assertEqual([command[0] for command in commands[-2:]], ["sudo", "sudo"])
-                self.assertEqual([Path(command[-1]).name for command in commands[-2:]], [
-                    depot["sha256"] for depot in depots
-                ])
+                stage_depots("fixture", "2026.8.1032159", staging)
+                for depot in depots:
+                    self.assertEqual((staging / depot["sha256"]).read_bytes(), payload[depot["name"]])
+
+    def test_publisher_waits_for_the_installer_to_replace_the_data_directory(self):
+        publish = runpy.run_path(str(SCRIPTS / "brew-ghub-cache"))["publish_after_cleanup"]
+        ready = threading.Event()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parent = root / "LGHUB"
+            parent.mkdir()
+            sources = [root / (letter * 64) for letter in "ab"]
+            for source in sources:
+                source.write_bytes(source.name.encode())
+            reader, writer = os.pipe()
+            with os.fdopen(reader) as control, os.fdopen(writer, "w") as stop, (
+                patch("os.geteuid", return_value=0)
+            ), patch("builtins.print", side_effect=lambda *args, **kwargs: ready.set()):
+                result = []
+                worker = threading.Thread(target=lambda: result.append(publish(sources, parent, control)))
+                worker.start()
+                try:
+                    self.assertTrue(ready.wait(timeout=3))
+                    self.assertFalse((parent / "cache").exists())
+                    parent.rename(root / "cleared")
+                    worker.join(timeout=3)
+                    self.assertEqual(result, [0])
+                    for source in sources:
+                        self.assertEqual((parent / "cache" / source.name).read_bytes(), source.read_bytes())
+                finally:
+                    stop.close()
+                    worker.join(timeout=3)
