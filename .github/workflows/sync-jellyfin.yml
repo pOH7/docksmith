@@ -27,7 +27,7 @@ jobs:
             {
               "type": "dockerfile",
               "image_name": "jellyfin",
-              "dockerfile": "FROM lscr.io/linuxserver/jellyfin:{VERSION}\nARG YT_DLP_VERSION=2026.12.06\nRUN apt-get update && \\\n    apt-get install -y fonts-noto-cjk-extra && \\\n    curl --fail --show-error --silent --location --retry 3 \\\n      \"https://github.com/yt-dlp/yt-dlp/releases/download/${YT_DLP_VERSION}/yt-dlp_linux\" \\\n      --output /tmp/yt-dlp && \\\n    echo \"babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046  /tmp/yt-dlp\" | sha256sum --check && \\\n    install -m 0755 /tmp/yt-dlp /usr/bin/yt-dlp && \\\n    test \"$(yt-dlp --version)\" = \"$YT_DLP_VERSION\" && \\\n    test -n \"$(fc-list -f '%{file}' ':family=Noto Sans CJK SC:charset=7535')\" && \\\n    rm -rf /tmp/* /var/lib/apt/lists/* /var/tmp/*"
+              "dockerfile": "FROM lscr.io/linuxserver/jellyfin:{VERSION}\nARG YT_DLP_VERSION=2026.12.06\nRUN apt-get update && \\\n    apt-get install -y fontconfig fonts-noto-cjk-extra && \\\n    curl --fail --show-error --silent --location --retry 3 \\\n      \"https://github.com/yt-dlp/yt-dlp/releases/download/${YT_DLP_VERSION}/yt-dlp_linux\" \\\n      --output /tmp/yt-dlp && \\\n    echo \"babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046  /tmp/yt-dlp\" | sha256sum --check && \\\n    install -m 0755 /tmp/yt-dlp /usr/bin/yt-dlp && \\\n    test \"$(yt-dlp --version)\" = \"$YT_DLP_VERSION\" && \\\n    test -n \"$(fc-list -f '%{file}' ':family=Noto Sans CJK SC:charset=7535')\" && \\\n    rm -rf /tmp/* /var/lib/apt/lists/* /var/tmp/*"
             }
           ]
         }
