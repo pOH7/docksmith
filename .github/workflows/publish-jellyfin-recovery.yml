@@ -21,7 +21,8 @@ jobs:
       - name: Build OCI image
         run: |
           set -euo pipefail
-          sed "s/{VERSION}/$JELLYFIN_VERSION/g" .github/images/jellyfin/Dockerfile > "$RUNNER_TEMP/Jellyfin.Dockerfile"
+          base="docker.io/linuxserver/jellyfin:$JELLYFIN_VERSION@sha256:649412fe26b130d0c1bb534d815f411f9cbf220f4fb4bb1d70b18d1c2a48f760"
+          sed "s|lscr.io/linuxserver/jellyfin:{VERSION}|$base|g" .github/images/jellyfin/Dockerfile > "$RUNNER_TEMP/Jellyfin.Dockerfile"
           docker buildx create --name jellyfin-recovery --driver docker-container --use
           docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
             --file "$RUNNER_TEMP/Jellyfin.Dockerfile" \
