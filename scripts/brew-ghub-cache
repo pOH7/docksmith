@@ -116,17 +116,21 @@ def publish_after_cleanup(sources, parent=CACHE.parent, control=sys.stdin):
             return 0
 
 
-def cache_hits_since(offsets):
+def cache_result_since(offsets):
     hits = set()
+    downloads = set()
     for log in LOGS.glob("installer_*.log"):
-        with log.open() as source:
+        with log.open(errors="replace") as source:
             offset = offsets.get(log, 0)
             source.seek(offset if offset <= log.stat().st_size else 0)
             for line in source:
                 hit = re.search(r"We have a valid cache entry for (core|core_assets)\b", line)
                 if hit:
                     hits.add(hit[1])
-    return hits
+                download = re.search(r"Initiating download.*?/(core|core_assets)\.depot\b", line)
+                if download:
+                    downloads.add(download[1])
+    return hits, downloads
 
 
 def run_install(action, staging):
@@ -146,7 +150,10 @@ def run_install(action, staging):
             subprocess.run([*command, "logitech-g-hub"], check=True)
         finally:
             worker.stdin.close()
-    if worker.returncode or cache_hits_since(offsets) != DEPOTS:
+    hits, downloads = cache_result_since(offsets)
+    if downloads:
+        raise ValueError(f"G HUB downloaded components from Logitech: {', '.join(sorted(downloads))}")
+    if worker.returncode or hits != DEPOTS:
         raise ValueError("G HUB did not report cache hits for both components")
     print("G HUB confirmed RustFS cache hits for core and core_assets.", flush=True)
 

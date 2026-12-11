@@ -131,6 +131,19 @@ printf 'warm G HUB\n' >> "$UPGRADE_TEST_ROOT/calls"
 
 
 class GHubCacheTests(unittest.TestCase):
+    def test_cache_log_distinguishes_hits_from_remote_fallback(self):
+        verify_log = runpy.run_path(str(SCRIPTS / "brew-ghub-cache"))["cache_result_since"]
+        with tempfile.TemporaryDirectory() as directory:
+            logs = Path(directory)
+            log = logs / "installer_today.log"
+            log.write_text("We have a valid cache entry for core\n")
+            original_size = log.stat().st_size
+            with log.open("a") as installer:
+                installer.write("We have a valid cache entry for core_assets\n")
+                installer.write("Initiating download for url: 'https://example.com/core.depot.xz'\n")
+            with patch.dict(verify_log.__globals__, {"LOGS": logs}):
+                self.assertEqual(verify_log({log: original_size}), ({"core_assets"}, {"core"}))
+
     def test_depots_are_verified_while_staging(self):
         ghub = runpy.run_path(str(SCRIPTS / "brew-ghub-cache"))
         stage_depots = ghub["stage_depots"]
