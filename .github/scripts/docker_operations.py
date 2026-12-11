@@ -4,6 +4,7 @@ import docker
 from docker.errors import DockerException, BuildError, APIError
 from typing import Optional, Dict
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -93,17 +94,25 @@ class DockerOperations:
         """
         logger.info(f"Pushing {repository}:{tag}")
 
-        try:
-            for line in self.client.images.push(repository, tag=tag, stream=True, decode=True):
-                if 'error' in line:
-                    raise DockerException(f"Push failed: {line['error']}")
-                if 'status' in line:
-                    logger.debug(f"Push status: {line['status']}")
-
-            logger.info(f"Successfully pushed {repository}:{tag}")
-        except (APIError, DockerException) as e:
-            logger.error(f"Failed to push {repository}:{tag}: {e}")
-            raise
+        retry_delays = (5, 10, 20, 40)
+        transient_errors = ('tls handshake timeout', 'i/o timeout', 'connection reset by peer')
+        for attempt in range(len(retry_delays) + 1):
+            try:
+                for line in self.client.images.push(repository, tag=tag, stream=True, decode=True):
+                    if 'error' in line:
+                        raise DockerException(f"Push failed: {line['error']}")
+                    if 'status' in line:
+                        logger.debug(f"Push status: {line['status']}")
+            except DockerException as e:
+                if attempt == len(retry_delays) or not any(error in str(e).lower() for error in transient_errors):
+                    logger.error(f"Failed to push {repository}:{tag}: {e}")
+                    raise
+                delay = retry_delays[attempt]
+                logger.warning("Retrying push of %s:%s in %s seconds: %s", repository, tag, delay, e)
+                time.sleep(delay)
+            else:
+                logger.info(f"Successfully pushed {repository}:{tag}")
+                return
 
     def build_image(self, dockerfile: str, tag: str, buildargs: Optional[Dict[str, str]] = None) -> None:
         """Build a Docker image from a Dockerfile string.
