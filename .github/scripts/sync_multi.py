@@ -271,11 +271,14 @@ def main():
         old_version = version_mgr.read_version(version_key)
         logger.info(f"Stored version: {old_version}")
 
-        if old_version == new_version:
+        version_changed = old_version != new_version
+        if version_changed:
+            logger.info(f"Version changed from {old_version} to {new_version}")
+        elif config.get('rebuild_if_current'):
+            logger.info(f"Rebuilding components for current version {new_version}")
+        else:
             logger.info("No version change detected, skipping sync")
             return 0
-
-        logger.info(f"Version changed from {old_version} to {new_version}")
 
         # Process each component
         components = config.get('components', [])
@@ -330,6 +333,9 @@ def main():
 
         if synced_items == 0:
             raise RuntimeError("No images were synced from configured components")
+
+        if not version_changed:
+            return 0
 
         # Update version file
         version_mgr.write_version(version_key, new_version)
