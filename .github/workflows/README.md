@@ -48,48 +48,6 @@ jobs:
 
 See individual workflow files for more examples.
 
-## Homebrew package archives
-
-The Tokyo Lightsail runner dispatches the Homebrew cache workflow hourly and
-checks the catalog in `.github/homebrew-mirror.json`. It covers proxy-routed
-casks and tap formula archives on the Apple Silicon Mac. The Mac's core
-bottles use the Tsinghua mirror. The runner verifies Homebrew's published
-SHA-256 values and uploads to the private RustFS `homebrew-cask-cache` bucket
-in 60 KiB parts.
-Logitech G HUB uses a digest computed from its HTTPS download because its cask
-declares `no_check`. Its RustFS index binds the digest to the cask's URL and version.
-
-Each catalog run rotates the starting package and gives each archive a
-five-minute window to start uploads within the run's 20-minute window. A
-rerun reuses verified part keys already present in RustFS and publishes the
-manifest after every part is present. An incomplete run immediately dispatches
-its successor. A sync refreshes parts that reach six days of age.
-
-Configure the Mac's `brew-cache` alias in `mc` for path-style S3 with
-read-only credentials. The helper caches archives
-for the versions described by the Mac's current Homebrew metadata.
-
-```sh
-./scripts/brew-package-cache --cask codex
-./scripts/brew-package-cache --formula fluxcd/tap/flux
-./scripts/brew-package-cache --outdated
-HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade --cask codex
-```
-
-The helper downloads a whole archive when available or uses Python 3 to
-verify and assemble the parts. It checks the archive before writing to
-Homebrew's download cache. The Mac still obtains tap definitions through
-Homebrew. A missing archive and manifest means that package version is
-pending in the mirror.
-
-`./scripts/brew-mirror-upgrade` stages the G HUB installer and both components
-from RustFS. It uses `sudo` to populate the G HUB cache after the installer
-clears its data directory and checks the installer log for a hit on both
-`core` and `core_assets`. The installer still gets its signed manifests from
-Logitech through the existing network route. To retry the same version, first
-run `./scripts/brew-package-cache --cask logitech-g-hub`, then
-`./scripts/brew-ghub-cache --reinstall`.
-
 ## Security maintenance images
 
 `sync-pinned-images.yml` publishes the immutable source references in
