@@ -43,7 +43,7 @@ jobs:
         env:
           MIRROR_REGISTRY: ${{ secrets.DOCKER_REGISTRY }}
           MIRROR_NAMESPACE: ${{ secrets.DOCKER_REGISTRY_NAMESPACE }}
-          SOURCE: rustfs/rustfs:1.0.7@sha256:d56a18b722567850f35bb11f9767d145809e5a98548d4fd3b20fd77318db8774
+          SOURCE: rustfs/rustfs:1.1.0@sha256:731e5da6197ab36a70be97a3fc094e9b56958c2f6ec2c1386189c5817f28b249
           EXPORT_OCI: ${{ inputs.export_oci || false }}
         run: |
           set -euo pipefail
